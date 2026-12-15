@@ -1,4 +1,4 @@
-import React, { useState, useEffect, memo } from 'react';
+import React, { useState, useEffect, useCallback, memo } from 'react';
 import {
   Cpu,
   Home,
@@ -16,10 +16,12 @@ import {
   Zap,
   Activity,
   LogOut,
-  User as UserIcon,
   Monitor,
   Radio,
   MessageSquare,
+  Lightbulb,
+  RefreshCw,
+  UserRound,
 } from 'lucide-react';
 import {
   SmartHomeState,
@@ -39,11 +41,45 @@ import { FacebookHub } from './components/hubs/FacebookHub';
 import { WindowsAppsHub } from './components/hubs/WindowsAppsHub';
 import { ChromeOSFlexHub } from './components/hubs/ChromeOSFlexHub';
 import { SystemDiagnosticsHub } from './components/hubs/SystemDiagnosticsHub';
+import { OwnerViewHub } from './components/hubs/OwnerViewHub';
+import { CreatorHub } from './components/hubs/CreatorHub';
+import { LampEntryScreen } from './components/LampEntryScreen';
 import { LiveVoiceModal } from './components/LiveVoiceModal';
 import { NotificationToast } from './components/NotificationToast';
-import { initAuth, logout, googleSignIn, auth } from './services/firebaseAuth';
+import { PermissionsDrawer } from './components/PermissionsDrawer';
+import { AuthSignInModal } from './components/AuthSignInModal';
+import type { User } from 'firebase/auth';
+import {
+  initAuth,
+  logout,
+  completeEmailLinkSignInIfPresent,
+  markDeviceRemembered,
+  getOrCreateDeviceId,
+  getDeviceFriendlyLabel,
+  resendVerificationEmail,
+  reloadCurrentUser,
+  formatPublicContactLabel,
+  enterGuestMode,
+  isGuestModeActive,
+  clearGuestMode,
+} from './services/firebaseAuth';
+import {
+  PRIMARY_OWNER_EMAIL,
+  fetchOwnerAppSettings,
+  isPrimaryOwner,
+  isUserCloudSyncEligible,
+  ensureUserPrivateProfile,
+  registerUserDevice,
+  subscribeUserPersonalMemories,
+  upsertDirectoryUser,
+  logVisitOrLoginEvent,
+  logUserSearchQuery,
+  PersonalMemoryRecord,
+} from './services/firestoreDb';
 import { audioFx } from './services/audioFx';
 import { voiceService } from './services/voiceService';
+import { locationService } from './services/locationService';
+import { permissionsService } from './services/permissionsService';
 
 // Initial Smart Home State for Stark Tower & Workshop
 const initialSmartHomeState: SmartHomeState = {
@@ -127,11 +163,36 @@ const TacticalClock = memo(() => {
 TacticalClock.displayName = 'TacticalClock';
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<AppHubTab>('hud');
+  const [hasEnteredApp, setHasEnteredApp] = useState(false);
+  const [isGuestMode, setIsGuestMode] = useState<boolean>(() => isGuestModeActive());
+  const [activeTab, setActiveTab] = useState<AppHubTab>('aichat');
   const [smartHomeState, setSmartHomeState] = useState<SmartHomeState>(initialSmartHomeState);
+  const [authReady, setAuthReady] = useState(false);
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
-  const [userProfile, setUserProfile] = useState<{ displayName?: string | null; email?: string | null } | null>(null);
+  const [userProfile, setUserProfile] = useState<{
+    displayName?: string | null;
+    email?: string | null;
+    phoneNumber?: string | null;
+  } | null>(null);
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  const [ownerBroadcastMessage, setOwnerBroadcastMessage] = useState<string>('');
   const [lastActionSummary, setLastActionSummary] = useState<string>('System online. All sensors calibrated.');
+  const [personalMemories, setPersonalMemories] = useState<PersonalMemoryRecord[]>(() => {
+    try {
+      const raw = localStorage.getItem('vayonex_local_personal_memories_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+  const [creatorChatPrompt, setCreatorChatPrompt] = useState<string>('');
+  const [verifBannerBusy, setVerifBannerBusy] = useState(false);
+  const [verifBannerMsg, setVerifBannerMsg] = useState<string | null>(null);
 
   // Pre-fill query for satellite hubs if launched via voice
   const [hubSearchQuery, setHubSearchQuery] = useState<string>('');
@@ -147,19 +208,62 @@ export default function App() {
     },
   ]);
 
-  // Initialize Firebase Auth listener
+  // Complete passwordless email verification link sign-in if returning from inbox link
+  useEffect(() => {
+    void completeEmailLinkSignInIfPresent();
+  }, []);
+
+  // Initialize Firebase Auth listener, remember device, sync profile, and load owner broadcast
   useEffect(() => {
     const unsubscribe = initAuth(
       (user) => {
+        setAuthReady(true);
+        setCurrentUser(user);
         setIsAuthenticated(true);
+        setIsGuestMode(false);
+        clearGuestMode();
         setUserProfile({
           displayName: user.displayName,
           email: user.email,
+          phoneNumber: user.phoneNumber,
         });
+        markDeviceRemembered(user);
+        void ensureUserPrivateProfile(user).catch(() => {});
+        void registerUserDevice(user, getOrCreateDeviceId(), getDeviceFriendlyLabel()).catch(() => {});
+        void locationService.syncCurrentLocationToCloud(false);
+
+        // Record verified user directory file + visit/login analytics (deduplicated per tab session)
+        if (isUserCloudSyncEligible(user)) {
+          const sessionKey = `vayonex_session_logged_${user.uid}`;
+          const alreadyLoggedSession =
+            typeof sessionStorage !== 'undefined' && sessionStorage.getItem(sessionKey) === '1';
+          const permSnap = permissionsService.toFirestoreMap();
+          const locLabel = locationService.getState().label || '';
+          void upsertDirectoryUser(user, {
+            permissions: permSnap,
+            locationLabel: locLabel,
+            incrementVisit: !alreadyLoggedSession,
+            incrementLogin: !alreadyLoggedSession,
+          });
+          if (!alreadyLoggedSession) {
+            try {
+              sessionStorage.setItem(sessionKey, '1');
+            } catch {}
+            void logVisitOrLoginEvent(user, 'visit');
+            void logVisitOrLoginEvent(user, 'login');
+          }
+        }
+
+        fetchOwnerAppSettings()
+          .then((cfg) => setOwnerBroadcastMessage(cfg.ownerBannerMessage || ''))
+          .catch(() => {});
       },
       () => {
+        setAuthReady(true);
+        setCurrentUser(null);
         setIsAuthenticated(false);
         setUserProfile(null);
+        setOwnerBroadcastMessage('');
       }
     );
 
@@ -168,8 +272,30 @@ export default function App() {
     };
   }, []);
 
+  // Live Firestore Personal Memory subscription for verified signed-in users
+  const userSyncEligible = isUserCloudSyncEligible(currentUser);
+  useEffect(() => {
+    if (!currentUser || !userSyncEligible) return;
+    const unsub = subscribeUserPersonalMemories(
+      currentUser.uid,
+      (items) => {
+        setPersonalMemories(items);
+        try {
+          localStorage.setItem('vayonex_local_personal_memories_v1', JSON.stringify(items));
+        } catch {
+          // ignore
+        }
+      },
+      () => {
+        // fallback gracefully to cached local memories
+      }
+    );
+    return () => unsub();
+  }, [currentUser?.uid, userSyncEligible]);
+
   // Universal Jarvis Command Processor
   const processJarvisCommand = async (userPrompt: string): Promise<string> => {
+    void logUserSearchQuery(currentUser, userPrompt, 'voice');
     // Add user message to log
     const userMsg: JarvisMessage = {
       id: 'usr_' + Date.now(),
@@ -243,6 +369,10 @@ export default function App() {
         text: m.text,
       }));
 
+      const activeLocation = locationService.getLocationPayload();
+      const memoryPayload = personalMemories
+        .slice(0, 15)
+        .map((m) => ({ title: m.title, content: m.content }));
       let res = await fetch('/api/gemini/grounded-chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -251,6 +381,8 @@ export default function App() {
           history: historyPayload,
           mode: 'search',
           enableGoogleSearch: true,
+          userLocation: activeLocation,
+          personalMemories: memoryPayload,
           searchCategory: isTrendingSongQuery
             ? 'trending_songs'
             : isProductAvailabilityQuery
@@ -270,6 +402,8 @@ export default function App() {
           body: JSON.stringify({
             message: userPrompt,
             history: historyPayload,
+            userLocation: activeLocation,
+            personalMemories: memoryPayload,
           }),
         });
         const backupData: any = await backupRes.json().catch(() => ({}));
@@ -431,7 +565,9 @@ export default function App() {
             } else if (lowerApp === 'chromeos' || lowerApp === 'flex' || lowerApp === 'messages' || lowerApp === 'ads' || lowerApp === 'googleads') {
               setActiveTab('chromeos');
             } else if (lowerApp === 'diagnostics' || lowerApp === 'brain' || lowerApp === 'telemetry') {
-              setActiveTab('diagnostics');
+              if (isPrimaryOwner(currentUser)) {
+                setActiveTab('diagnostics');
+              }
             } else if (lowerApp === 'analyzer' || lowerApp === 'video' || lowerApp === 'channel') {
               setActiveTab('chromeos');
               setHubSearchQuery(query || 'analyze');
@@ -477,6 +613,14 @@ export default function App() {
             } else {
               audioFx.playAcknowledge();
             }
+          } else if (name === 'requestLocation') {
+            executedAction = 'Requested Device Location Access';
+            locationService.requestLocation().then((loc) => {
+              if (loc.status === 'granted') {
+                setLastActionSummary(`Location synced: ${loc.label || `${loc.latitude?.toFixed(3)}, ${loc.longitude?.toFixed(3)}`}`);
+                audioFx.playAcknowledge();
+              }
+            });
           }
         }
       }
@@ -523,24 +667,16 @@ export default function App() {
   const handleLogout = async () => {
     audioFx.playClick();
     await logout();
+    setCurrentUser(null);
     setIsAuthenticated(false);
+    setIsGuestMode(false);
     setUserProfile(null);
+    setHasEnteredApp(false);
   };
 
-  const handleGoogleLogin = async () => {
-    try {
-      const res = await googleSignIn();
-      if (res?.accessToken) {
-        setIsAuthenticated(true);
-        setUserProfile({
-          displayName: res.user.displayName,
-          email: res.user.email,
-        });
-        audioFx.playAcknowledge();
-      }
-    } catch (err) {
-      console.error('Login error:', err);
-    }
+  const handleOpenSignIn = () => {
+    audioFx.playClick();
+    setIsAuthModalOpen(true);
   };
 
   const handleVoiceHint = async (cmd: string) => {
@@ -559,10 +695,25 @@ export default function App() {
     setIsLiveVoiceOpen(true);
   };
 
+  const isOwnerUser = isPrimaryOwner(currentUser);
+
+  // Strict Owner-only protection: never leave a non-owner on Owner View or Brain & Diagnostics
+  useEffect(() => {
+    if (!isOwnerUser && (activeTab === 'owner' || activeTab === 'diagnostics')) {
+      setActiveTab('aichat');
+    }
+  }, [isOwnerUser, activeTab]);
+
   const navTabs: { id: AppHubTab; label: string; icon: any; badge?: string }[] = [
     { id: 'hud', label: 'Command HUD', icon: Zap },
-    { id: 'aichat', label: 'AI Chat', icon: MessageSquare },
-    { id: 'diagnostics', label: 'Brain & Diagnostics', icon: Activity, badge: 'Neural Monitor' },
+    { id: 'aichat', label: 'AI Chat', icon: MessageSquare, badge: 'Image & Video' },
+    { id: 'creator', label: 'Creator', icon: Sparkles, badge: personalMemories.length > 0 ? `${personalMemories.length} Mem` : 'Media & Mem' },
+    ...(isOwnerUser
+      ? [
+          { id: 'owner' as AppHubTab, label: 'Owner View', icon: Shield, badge: 'Owner Only' },
+          { id: 'diagnostics' as AppHubTab, label: 'Brain & Diagnostics', icon: Activity, badge: 'Owner Only' },
+        ]
+      : []),
     { id: 'chromeos', label: 'Cloud OS Suite', icon: Globe, badge: '20 Apps + Analyzer' },
     { id: 'live-voice', label: 'Live Voice', icon: Radio, badge: 'Real-Time' },
     { id: 'windows', label: 'Windows Apps', icon: Monitor, badge: 'Full Access' },
@@ -575,6 +726,31 @@ export default function App() {
     { id: 'chrome', label: 'Web Browser', icon: Globe },
     { id: 'facebook', label: 'Social Radar', icon: Share2 },
   ];
+
+  const handleEnterFromLamp = useCallback(() => {
+    setIsGuestMode(false);
+    setHasEnteredApp(true);
+    setActiveTab('aichat');
+  }, []);
+
+  const handleEnterAsGuest = useCallback(() => {
+    enterGuestMode();
+    setIsGuestMode(true);
+    setHasEnteredApp(true);
+    setActiveTab('aichat');
+  }, []);
+
+  // Interactive Dark-Room Pull-Cord Lamp Entry Screen
+  if (!hasEnteredApp) {
+    return (
+      <LampEntryScreen
+        currentUser={currentUser}
+        authReady={authReady}
+        onEnterApp={handleEnterFromLamp}
+        onEnterAsGuest={handleEnterAsGuest}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#060913] text-[#e0f2fe] hud-scanlines relative flex flex-col selection:bg-cyan-500 selection:text-slate-950">
@@ -614,22 +790,43 @@ export default function App() {
           {/* Center Tactical Readouts */}
           <div className="hidden md:flex items-center gap-6 text-xs font-mono-tech">
             <TacticalClock />
-            <button
-              type="button"
-              onClick={() => {
-                audioFx.playClick();
-                setActiveTab('diagnostics');
-              }}
-              className="flex items-center gap-2 text-slate-300 hover:text-cyan-300 bg-slate-900/40 hover:bg-slate-900/80 px-2 py-1 rounded border border-cyan-500/20 transition-all cursor-pointer"
-              title="Open System Diagnostics"
-            >
-              <Activity className="w-4 h-4 text-emerald-400" />
-              <span>REACTOR: <strong className="text-cyan-300">99.4 MW</strong></span>
-            </button>
+            {isOwnerUser && (
+              <button
+                type="button"
+                onClick={() => {
+                  audioFx.playClick();
+                  setActiveTab('diagnostics');
+                }}
+                className="flex items-center gap-2 text-slate-300 hover:text-cyan-300 bg-slate-900/40 hover:bg-slate-900/80 px-2 py-1 rounded border border-cyan-500/20 transition-all cursor-pointer"
+                title="Open System Diagnostics"
+              >
+                <Activity className="w-4 h-4 text-emerald-400" />
+                <span>REACTOR: <strong className="text-cyan-300">99.4 MW</strong></span>
+              </button>
+            )}
           </div>
 
-          {/* Right: Quick AI Chat CTA + Workspace Profile & Auth Status */}
-          <div className="flex items-center gap-3">
+          {/* Right: Unified Permissions Side Drawer + Owner View (Owner Only) + AI Chat + Media Lab + Creator */}
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <PermissionsDrawer />
+            {isOwnerUser && (
+              <button
+                type="button"
+                onClick={() => {
+                  audioFx.playClick();
+                  setActiveTab(activeTab === 'owner' ? 'aichat' : 'owner');
+                }}
+                className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap border ${
+                  activeTab === 'owner'
+                    ? 'bg-emerald-500 text-slate-950 border-emerald-300'
+                    : 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-200 border-emerald-500/40'
+                }`}
+                title="Open Owner View Console"
+              >
+                <Shield className="w-3.5 h-3.5" />
+                <span>Owner View</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -641,53 +838,82 @@ export default function App() {
                   ? 'bg-cyan-500 text-slate-950 border-cyan-300'
                   : 'bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 border-cyan-400/50'
               }`}
-              title="Open AI Chat"
+              title="Open AI Chat & Media Analysis"
             >
               <MessageSquare className="w-4 h-4" />
               <span>AI Chat</span>
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                audioFx.playClick();
+                setActiveTab(activeTab === 'creator' ? 'aichat' : 'creator');
+              }}
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap border ${
+                activeTab === 'creator'
+                  ? 'bg-amber-400 text-slate-950 border-amber-200'
+                  : 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border-amber-400/45'
+              }`}
+              title="Open Creator Studio, Image/Video Analyzer & Personal Memory"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Creator</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                audioFx.playClick();
+                setHasEnteredApp(false);
+              }}
+              className="p-2 rounded-lg bg-slate-900/90 hover:bg-slate-800 text-amber-300/90 hover:text-amber-200 border border-slate-700/80 transition-colors cursor-pointer"
+              title="Return to Lamp Screen"
+            >
+              <Lightbulb className="w-4 h-4" />
+            </button>
             {isAuthenticated && userProfile ? (
               <div className="flex items-center gap-2.5 px-3 py-1.5 rounded-lg bg-slate-900 border border-cyan-500/30 text-xs font-mono-tech">
                 <div className="w-6 h-6 rounded-full bg-cyan-500/30 border border-cyan-400 text-cyan-300 flex items-center justify-center font-bold">
-                  {userProfile.displayName ? userProfile.displayName[0] : 'U'}
+                  {(
+                    userProfile.displayName ||
+                    formatPublicContactLabel(userProfile.email, userProfile.phoneNumber) ||
+                    'U'
+                  )
+                    .replace(/^@/, '')[0]
+                    ?.toUpperCase() || 'U'}
                 </div>
                 <div className="hidden sm:block text-left">
                   <div className="text-slate-200 font-semibold truncate max-w-[120px]">
-                    {userProfile.displayName || 'User Profile'}
+                    {userProfile.displayName ||
+                      formatPublicContactLabel(userProfile.email, userProfile.phoneNumber) ||
+                      'User Profile'}
                   </div>
                   <div className="text-[10px] text-cyan-400/80 truncate max-w-[140px]">
-                    {userProfile.email}
+                    {formatPublicContactLabel(userProfile.email, userProfile.phoneNumber)}
                   </div>
                 </div>
                 <button
                   onClick={handleLogout}
-                  className="p-1 text-slate-400 hover:text-red-400 transition-colors ml-1"
+                  className="p-1 text-slate-400 hover:text-red-400 transition-colors ml-1 cursor-pointer"
                   title="Sign out"
                 >
                   <LogOut className="w-3.5 h-3.5" />
                 </button>
               </div>
-            ) : (
-              <button
-                onClick={handleGoogleLogin}
-                className="gsi-material-button"
-                style={{ height: '36px' }}
-              >
-                <div className="gsi-material-button-state"></div>
-                <div className="gsi-material-button-content-wrapper">
-                  <div className="gsi-material-button-icon" style={{ width: '18px', height: '18px', marginRight: '8px' }}>
-                    <svg version="1.1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" style={{ display: 'block' }}>
-                      <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"></path>
-                      <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"></path>
-                      <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"></path>
-                      <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"></path>
-                      <path fill="none" d="M0 0h48v48H0z"></path>
-                    </svg>
-                  </div>
-                  <span className="gsi-material-button-contents" style={{ fontSize: '13px' }}>Sign in</span>
-                </div>
-              </button>
-            )}
+            ) : isGuestMode ? (
+              <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs font-mono-tech">
+                <span className="inline-flex items-center gap-1.5 text-slate-300">
+                  <UserRound className="w-3.5 h-3.5 text-cyan-300" />
+                  <span>Guest</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={handleOpenSignIn}
+                  className="px-2 py-0.5 rounded bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-[11px] cursor-pointer transition-colors"
+                >
+                  Sign In
+                </button>
+              </div>
+            ) : null}
           </div>
         </div>
       </header>
@@ -728,9 +954,90 @@ export default function App() {
         </div>
       </nav>
 
+      {/* Optional Owner Broadcast Banner */}
+      {ownerBroadcastMessage && (
+        <div className="relative z-10 bg-cyan-950/70 border-b border-cyan-500/30 px-4 py-2 text-center text-xs text-cyan-100">
+          <span className="font-mono-tech uppercase text-cyan-400 mr-2">[Owner Notice]</span>
+          <span>{ownerBroadcastMessage}</span>
+        </div>
+      )}
+
+      {/* Email Verification Prompt for Email/Password accounts (unlocks Firestore cross-device sync) */}
+      {currentUser && !userSyncEligible && (
+        <div className="relative z-10 bg-amber-950/50 border-b border-amber-500/30 px-4 py-2 text-xs text-amber-100">
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
+            <span>
+              {verifBannerMsg ||
+                (currentUser.email?.toLowerCase() === PRIMARY_OWNER_EMAIL
+                  ? `Verify ${currentUser.email} via your inbox link (or sign in with Google / +91 9263078543) to unlock Owner View and cloud sync.`
+                  : `Verify ${currentUser.email} to sync your personal memory & chat history to the cloud across devices.`)}
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={verifBannerBusy}
+                onClick={async () => {
+                  setVerifBannerBusy(true);
+                  try {
+                    await resendVerificationEmail();
+                    setVerifBannerMsg('Verification email sent! Click the link in your inbox, then tap Refresh.');
+                  } catch {
+                    setVerifBannerMsg('Unable to send email right now. Please wait a moment and try again.');
+                  } finally {
+                    setVerifBannerBusy(false);
+                  }
+                }}
+                className="px-2.5 py-1 rounded bg-slate-900/90 hover:bg-slate-800 border border-amber-400/40 text-amber-200 cursor-pointer"
+              >
+                Resend Email
+              </button>
+              <button
+                type="button"
+                disabled={verifBannerBusy}
+                onClick={async () => {
+                  setVerifBannerBusy(true);
+                  try {
+                    const refreshed = await reloadCurrentUser();
+                    if (refreshed) {
+                      setCurrentUser(refreshed);
+                      if (refreshed.emailVerified) {
+                        setVerifBannerMsg(null);
+                      } else {
+                        setVerifBannerMsg('Email is not verified yet. Please click the link in your inbox.');
+                      }
+                    }
+                  } finally {
+                    setVerifBannerBusy(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 font-semibold cursor-pointer"
+              >
+                <RefreshCw className={`w-3 h-3 ${verifBannerBusy ? 'animate-spin' : ''}`} />
+                <span>I&apos;ve Verified</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Main Content Area */}
       <main className="relative z-10 flex-1 max-w-7xl w-full mx-auto p-4 md:p-6">
-        {/* Gemini 3.8 Live API Voice Modal */}
+        {/* Unified Multi-Provider & OTP Sign-In Modal */}
+        <AuthSignInModal
+          isOpen={isAuthModalOpen}
+          onClose={() => setIsAuthModalOpen(false)}
+          onAuthSuccess={() => {
+            setIsGuestMode(false);
+            clearGuestMode();
+            void locationService.syncCurrentLocationToCloud(true);
+          }}
+          onContinueAsGuest={() => {
+            enterGuestMode();
+            setIsGuestMode(true);
+          }}
+        />
+
+        {/* Vayonex Live API Voice Modal */}
         <LiveVoiceModal
           isOpen={isLiveVoiceOpen}
           onClose={() => setIsLiveVoiceOpen(false)}
@@ -742,8 +1049,10 @@ export default function App() {
             onProcessCommand={processJarvisCommand}
             messages={messages}
             lastActionSummary={lastActionSummary}
+            isOwnerUser={isOwnerUser}
             onOpenLiveVoice={handleOpenLiveVoice}
             onQuickLaunchApp={(app, q) => {
+              if ((app === 'owner' || app === 'diagnostics') && !isOwnerUser) return;
               if (q) setHubSearchQuery(q);
               setActiveTab(app as any);
             }}
@@ -751,10 +1060,41 @@ export default function App() {
         )}
 
         {activeTab === 'aichat' && (
-          <AiChatHub onOpenLiveVoice={handleOpenLiveVoice} />
+          <AiChatHub
+            currentUser={currentUser}
+            personalMemories={personalMemories}
+            initialPrompt={creatorChatPrompt}
+            onClearInitialPrompt={() => setCreatorChatPrompt('')}
+            onOpenLiveVoice={handleOpenLiveVoice}
+            onOpenCreator={() => setActiveTab('creator')}
+          />
         )}
 
-        {activeTab === 'diagnostics' && (
+        {activeTab === 'creator' && (
+          <CreatorHub
+            currentUser={currentUser}
+            memories={personalMemories}
+            onLocalMemoriesChange={setPersonalMemories}
+            onUserReloaded={(reloaded) => {
+              if (reloaded) setCurrentUser(reloaded);
+            }}
+            onOpenAuthModal={handleOpenSignIn}
+            onLaunchPromptInChat={(prompt) => {
+              setCreatorChatPrompt(prompt);
+              setActiveTab('aichat');
+            }}
+          />
+        )}
+
+        {activeTab === 'owner' && isOwnerUser && (
+          <OwnerViewHub
+            currentUser={currentUser}
+            authReady={authReady}
+            onOpenAuthModal={handleOpenSignIn}
+          />
+        )}
+
+        {activeTab === 'diagnostics' && isOwnerUser && (
           <SystemDiagnosticsHub />
         )}
 
@@ -763,6 +1103,7 @@ export default function App() {
             initialQuery={hubSearchQuery}
             onVoiceCommandHint={handleVoiceHint}
             onOpenAppTab={(tab) => {
+              if ((tab === 'owner' || tab === 'diagnostics') && !isOwnerUser) return;
               setActiveTab(tab as any);
             }}
           />
@@ -862,18 +1203,22 @@ export default function App() {
             <span className="w-2 h-2 rounded-full bg-cyan-400" />
             <span>VAYONEX VOICE RECOGNITION: ACTIVE</span>
           </button>
-          <span className="hidden sm:inline text-slate-600">|</span>
-          <button
-            type="button"
-            onClick={() => {
-              audioFx.playClick();
-              setActiveTab('diagnostics');
-            }}
-            className="hidden sm:inline hover:text-cyan-400 transition-colors cursor-pointer text-left"
-            title="Inspect System Diagnostics"
-          >
-            VAYONEX INTELLIGENCE GRID
-          </button>
+          {isOwnerUser && (
+            <>
+              <span className="hidden sm:inline text-slate-600">|</span>
+              <button
+                type="button"
+                onClick={() => {
+                  audioFx.playClick();
+                  setActiveTab('diagnostics');
+                }}
+                className="hidden sm:inline hover:text-cyan-400 transition-colors cursor-pointer text-left"
+                title="Inspect System Diagnostics"
+              >
+                VAYONEX INTELLIGENCE GRID
+              </button>
+            </>
+          )}
         </div>
         <div className="flex items-center gap-4 text-cyan-500/80">
           {smartHomeState.audioSystem.isPlaying && (

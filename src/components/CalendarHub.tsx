@@ -36,7 +36,7 @@ export const CalendarHub: React.FC<CalendarHubProps> = ({
   const [newDate, setNewDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [newStartTime, setNewStartTime] = useState('14:00');
   const [newEndTime, setNewEndTime] = useState('15:00');
-  const [newLocation, setNewLocation] = useState('Stark Tower Lab');
+  const [newLocation, setNewLocation] = useState('Vayonex Command Lab');
 
   // Confirmation Modal State for adding/deleting events
   const [confirmModal, setConfirmModal] = useState<{
@@ -381,7 +381,7 @@ export const CalendarHub: React.FC<CalendarHubProps> = ({
                 </label>
                 <input
                   type="text"
-                  placeholder="e.g. Stark Tower Lab"
+                  placeholder="e.g. Vayonex Command Lab"
                   value={newLocation}
                   onChange={(e) => setNewLocation(e.target.value)}
                   className="w-full px-3 py-2 bg-slate-900 border border-cyan-500/30 rounded text-sm text-slate-100 focus:outline-none focus:border-cyan-400"

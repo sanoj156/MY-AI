@@ -37,6 +37,7 @@ interface VoiceCoreProps {
   onProcessCommand: (text: string) => Promise<string>;
   messages: JarvisMessage[];
   lastActionSummary?: string;
+  isOwnerUser?: boolean;
   onQuickLaunchApp?: (appName: string, query?: string) => void;
   onOpenLiveVoice?: () => void;
 }
@@ -46,6 +47,7 @@ export const VoiceCore: React.FC<VoiceCoreProps> = ({
   onProcessCommand,
   messages,
   lastActionSummary,
+  isOwnerUser = false,
   onQuickLaunchApp,
   onOpenLiveVoice,
 }) => {
@@ -1022,14 +1024,16 @@ export const VoiceCore: React.FC<VoiceCoreProps> = ({
             <Zap className="w-3 h-3 text-amber-400" />
             <span>Campaign Manager</span>
           </button>
-          <button
-            type="button"
-            onClick={() => onQuickLaunchApp ? onQuickLaunchApp('diagnostics') : executeCommand('Vayonex show system diagnostics')}
-            className="text-[11px] font-mono-tech text-emerald-300 bg-emerald-950/50 hover:bg-emerald-900/70 border border-emerald-500/40 px-2.5 py-1 rounded flex items-center gap-1 transition-all cursor-pointer"
-          >
-            <Activity className="w-3 h-3 text-emerald-400" />
-            <span>Brain & Diagnostics</span>
-          </button>
+          {isOwnerUser && (
+            <button
+              type="button"
+              onClick={() => onQuickLaunchApp ? onQuickLaunchApp('diagnostics') : executeCommand('Vayonex show system diagnostics')}
+              className="text-[11px] font-mono-tech text-emerald-300 bg-emerald-950/50 hover:bg-emerald-900/70 border border-emerald-500/40 px-2.5 py-1 rounded flex items-center gap-1 transition-all cursor-pointer"
+            >
+              <Activity className="w-3 h-3 text-emerald-400" />
+              <span>Brain & Diagnostics</span>
+            </button>
+          )}
         </div>
 
         {/* Quick Voice & Command Presets */}

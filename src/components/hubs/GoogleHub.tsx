@@ -19,6 +19,9 @@ import {
   Link2,
 } from 'lucide-react';
 import { audioFx } from '../../services/audioFx';
+import { locationService } from '../../services/locationService';
+import { auth } from '../../services/firebaseAuth';
+import { logUserSearchQuery } from '../../services/firestoreDb';
 
 interface GoogleHubProps {
   initialQuery?: string;
@@ -141,6 +144,7 @@ export const GoogleHub: React.FC<GoogleHubProps> = ({ initialQuery = '', onVoice
     audioFx.playClick();
     setQuery('');
     setIsSearching(true);
+    void logUserSearchQuery(auth.currentUser, clean, 'search');
     const t0 = performance.now();
 
     const userTurn: AgentTurn = {
@@ -166,6 +170,7 @@ export const GoogleHub: React.FC<GoogleHubProps> = ({ initialQuery = '', onVoice
           query: clean,
           mode: targetMode,
           history: historyPayload,
+          userLocation: locationService.getLocationPayload(),
         }),
       });
 

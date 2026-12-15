@@ -15,7 +15,7 @@ const app = express();
 const httpServer = http.createServer(app);
 const PORT = 3000;
 
-app.use(express.json({ limit: '15mb' }));
+app.use(express.json({ limit: '30mb' }));
 
 // Server-side Gemini client with required User-Agent
 const ai = new GoogleGenAI({
@@ -432,6 +432,52 @@ async function generateGroqCompletion(options: {
   return '';
 }
 
+function formatUserLocationContext(userLocation: any): string {
+  if (!userLocation || typeof userLocation !== 'object') return '';
+  const lat = Number(userLocation.latitude);
+  const lng = Number(userLocation.longitude);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+    return '';
+  }
+
+  const parts: string[] = [];
+  if (typeof userLocation.label === 'string' && userLocation.label.trim()) {
+    parts.push(`Area/City: ${userLocation.label.trim()}`);
+  } else {
+    const place = [userLocation.city, userLocation.state, userLocation.country]
+      .filter((v) => typeof v === 'string' && v.trim())
+      .join(', ');
+    if (place) parts.push(`Area/City: ${place}`);
+  }
+  if (typeof userLocation.displayName === 'string' && userLocation.displayName.trim()) {
+    parts.push(`Address Context: ${userLocation.displayName.trim()}`);
+  }
+  parts.push(`GPS Coordinates: ${lat.toFixed(5)}, ${lng.toFixed(5)}`);
+  if (typeof userLocation.accuracy === 'number' && Number.isFinite(userLocation.accuracy)) {
+    parts.push(`GPS Accuracy: ±${Math.round(userLocation.accuracy)}m`);
+  }
+
+  return `\nUSER LIVE LOCATION CONTEXT (VERIFIED DEVICE GPS):
+- ${parts.join('\n- ')}
+- Use this verified location whenever the user asks "where am I", "mera location kya hai", local weather, nearby places, local news, or regional details.
+- Never claim you cannot access their location when these coordinates are provided above.`;
+}
+
+function formatPersonalMemoryContext(personalMemories: any): string {
+  if (!Array.isArray(personalMemories) || personalMemories.length === 0) return '';
+  const cleanLines = personalMemories
+    .filter((m) => m && typeof m === 'object' && typeof m.content === 'string' && m.content.trim())
+    .slice(0, 15)
+    .map((m) => {
+      const title = typeof m.title === 'string' && m.title.trim() ? `${m.title.trim()}: ` : '';
+      return `- ${title}${String(m.content).trim().slice(0, 300)}`;
+    });
+  if (cleanLines.length === 0) return '';
+  return `\nUSER PERSISTENT PERSONAL MEMORY (REMEMBER ACROSS SESSIONS & DEVICES):
+${cleanLines.join('\n')}
+- Naturally personalize your answers using these saved facts and preferences whenever relevant.`;
+}
+
 // Dedicated Multi-Turn Streaming AI Chat Endpoint (SSE) with Deep Research, Live Web Search & Language Matching
 app.post('/api/gemini/chat-stream', async (req, res) => {
   const {
@@ -441,6 +487,8 @@ app.post('/api/gemini/chat-stream', async (req, res) => {
     deepResearch = true,
     languageMode = 'auto',
     speedMode = 'balanced',
+    userLocation = null,
+    personalMemories = [],
   } = req.body;
 
   if (!message || typeof message !== 'string' || !message.trim()) {
@@ -490,12 +538,14 @@ app.post('/api/gemini/chat-stream', async (req, res) => {
 - Give accurate, clear, well-structured, and verified answers. Never guess or fabricate facts.
 - For MCQs or option-based questions, always verify and clearly state the exact correct option first.`;
 
+  const locationDirective = formatUserLocationContext(userLocation);
+  const memoryDirective = formatPersonalMemoryContext(personalMemories);
   const chatSystemInstruction = `You are Vayonex, a brilliant, highly accurate AI research and chat assistant with real-time live web research capabilities.
 IDENTITY RULES:
 - Refer to yourself strictly as Vayonex.
 - NEVER mention the words "Google", "Google Search", or "Gemini" in your replies. Refer to real-time lookups simply as "live web research" or "verified sources".
 CURRENT DATE & TIME:
-- Today is ${currentNow.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })} (${currentNow.getFullYear()}).
+- Today is ${currentNow.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })} (${currentNow.getFullYear()}).${locationDirective}${memoryDirective}
 LANGUAGE PROTOCOL:
 ${languageDirective}
 ${researchDirective}
@@ -714,6 +764,13 @@ wss.on('connection', async (clientWs: WebSocket, req) => {
   const urlParams = new URL(req.url || '/live', 'http://localhost').searchParams;
   const liveLang = (urlParams.get('lang') || 'auto').toLowerCase();
   const liveMode = (urlParams.get('mode') || 'voice').toLowerCase(); // 'voice' | 'chat'
+  const latParam = urlParams.get('lat');
+  const lngParam = urlParams.get('lng');
+  const locParam = urlParams.get('loc') || '';
+  const liveUserLocation =
+    latParam && lngParam && Number.isFinite(Number(latParam)) && Number.isFinite(Number(lngParam))
+      ? { latitude: Number(latParam), longitude: Number(lngParam), label: locParam }
+      : null;
   console.log(`[Live Neural] Client connected to /live endpoint (lang=${liveLang}, mode=${liveMode})`);
 
   let session: any = null;
@@ -726,6 +783,7 @@ wss.on('connection', async (clientWs: WebSocket, req) => {
   const pendingTexts: string[] = [];
   const pendingAudio: string[] = [];
   const relayHistory: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+  let sessionPersonalMemories: Array<{ title: string; content: string }> = [];
 
   const liveLangInstruction =
     liveLang === 'english'
@@ -737,12 +795,13 @@ wss.on('connection', async (clientWs: WebSocket, req) => {
   * If the user speaks or writes in Hindi or Hinglish, reply in natural Hinglish or Hindi.
   * Always mirror the exact language the user uses.`;
 
+  const liveLocationDirective = formatUserLocationContext(liveUserLocation);
   const liveSystemPrompt = `You are Vayonex Live Neural, an ultra-fast, real-time voice AI assistant.
 IDENTITY RULES:
 - Refer to yourself strictly as Vayonex. Never say the words "Google" or "Gemini" in any response.
 TEMPORAL CALIBRATION (MANDATORY):
 - Today's date is: ${new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}.
-- The current year is STRICTLY ${new Date().getFullYear()} (NOT 2024, NOT 2025). Current time is: ${new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}.
+- The current year is STRICTLY ${new Date().getFullYear()} (NOT 2024, NOT 2025). Current time is: ${new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}.${liveLocationDirective}
 FAST REAL-TIME VOICE RESPONSE PROTOCOL:
 - ALWAYS reply out loud immediately as soon as the user finishes speaking — never stay silent.
 - Respond directly with the exact answer first — zero filler, zero preamble, and never say "let me check".
@@ -751,6 +810,9 @@ FAST REAL-TIME VOICE RESPONSE PROTOCOL:
 - Never output emojis or raw markdown symbols.
 LANGUAGE PROTOCOL:
 ${liveLangInstruction}`;
+
+  const getEffectiveLiveSystemPrompt = () =>
+    `${liveSystemPrompt}${formatPersonalMemoryContext(sessionPersonalMemories)}`;
 
   const sendFastRelayTurn = async (text: string) => {
     if (clientClosed || clientWs.readyState !== WebSocket.OPEN) return;
@@ -813,7 +875,7 @@ ${liveLangInstruction}`;
               model: 'gemini-3.1-flash-lite',
               contents,
               config: {
-                systemInstruction: liveSystemPrompt,
+                systemInstruction: getEffectiveLiveSystemPrompt(),
                 thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
               },
             }),
@@ -866,7 +928,7 @@ ${liveLangInstruction}`;
           }
           let acc = '';
           const reply = await streamGroqCompletion({
-            systemInstruction: liveSystemPrompt,
+            systemInstruction: getEffectiveLiveSystemPrompt(),
             contents,
             models: ['llama-3.1-8b-instant', 'llama-3.3-70b-versatile'],
             maxTokens: 160,
@@ -937,7 +999,7 @@ ${liveLangInstruction}`;
 
         try {
           const config: any = {
-            systemInstruction: liveSystemPrompt,
+            systemInstruction: getEffectiveLiveSystemPrompt(),
             ...(attempt.model === 'gemini-4-hydrogen'
               ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
               : { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }),
@@ -976,7 +1038,7 @@ ${liveLangInstruction}`;
       // Automatic background Groq failover if primary models timed out or are unavailable
       if (!fullReply.trim() && hasGroq && !clientClosed && !abortController.signal.aborted && clientWs.readyState === WebSocket.OPEN) {
         const groqReply = await streamGroqCompletion({
-          systemInstruction: liveSystemPrompt,
+          systemInstruction: getEffectiveLiveSystemPrompt(),
           contents,
           models: isVoiceMode ? ['llama-3.1-8b-instant', 'llama-3.3-70b-versatile'] : GROQ_FALLBACK_MODELS,
           maxTokens: isVoiceMode ? 160 : undefined,
@@ -997,7 +1059,7 @@ ${liveLangInstruction}`;
       // Real-time gemini-4-live backup inside Fast Relay whenever standard text models hit 503/429
       if (!fullReply.trim() && !clientClosed && !abortController.signal.aborted && clientWs.readyState === WebSocket.OPEN) {
         const liveRelayBackup = await streamViaLiveModelBackup({
-          systemInstruction: liveSystemPrompt,
+          systemInstruction: getEffectiveLiveSystemPrompt(),
           contents,
           onDelta: (delta) => {
             if (!clientClosed && !abortController.signal.aborted && clientWs.readyState === WebSocket.OPEN) {
@@ -1130,6 +1192,14 @@ ${liveLangInstruction}`;
             console.warn('[Live Neural] audioStreamEnd signal skipped:', err);
           }
         }
+        return;
+      }
+
+      if (Array.isArray(parsed.personalMemories)) {
+        sessionPersonalMemories = parsed.personalMemories.slice(0, 15);
+      }
+
+      if (parsed.syncMemories) {
         return;
       }
 
@@ -1566,6 +1636,17 @@ function parseLocalIntent(msg: string): { text: string; functionCalls: Array<{ n
     }
   }
 
+  // Request / Enable Live Location Access (English + Hinglish)
+  if (
+    /(?:enable|allow|turn\s*on|get|detect|access|share|refresh|update)\s+(?:my\s+|meri\s+|mera\s+)?(?:location|gps)/i.test(clean) ||
+    /(?:location|gps)\s+(?:access|permission|on\s*karo|chalu\s*karo|allow\s*karo|le\s*lo|lo|enable\s*karo)/i.test(clean)
+  ) {
+    return {
+      text: "Ji Sir, main abhi aapke device se location access request kar raha hoon. Browser prompt par Allow click kar dijiye.",
+      functionCalls: [{ name: 'requestLocation', args: {} }],
+    };
+  }
+
   // Smart Home: Lights ON (English + Hinglish)
   const isLightKeyword = clean.includes('light') || clean.includes('batti') || clean.includes('roshni') || clean.includes('bulb');
   const isTurnOn = clean.includes('on') || clean.includes('chalu') || clean.includes('jala') || clean.includes('open') || clean.includes('start') || clean.includes('turn on');
@@ -1671,7 +1752,7 @@ function parseLocalIntent(msg: string): { text: string; functionCalls: Array<{ n
     (clean.includes('door') || clean.includes('gate') || clean.includes('darwaza') || clean.includes('vault') || clean.includes('all'))
   ) {
     return {
-      text: "Stark Tower ke sabhi gates, doors aur armor vaults ko securely lock kar diya gaya hai, Sir.",
+      text: "Vayonex ke sabhi gates, doors aur security locks ko securely lock kar diya gaya hai, Sir.",
       functionCalls: [{ name: 'controlSmartHome', args: { target: 'all_locks', action: 'lock' } }],
     };
   }
@@ -2095,7 +2176,14 @@ function parseLocalIntent(msg: string): { text: string; functionCalls: Array<{ n
 // JARVIS AI Chat Endpoint
 app.post('/api/gemini/chat', async (req, res) => {
   try {
-    const { message, history = [], systemContext = {}, systemInstruction: clientSystemInstruction } = req.body;
+    const {
+      message,
+      history = [],
+      systemContext = {},
+      systemInstruction: clientSystemInstruction,
+      userLocation = null,
+      personalMemories = [],
+    } = req.body;
 
     if (!message) {
       return res.status(400).json({ error: 'Message is required' });
@@ -2109,12 +2197,14 @@ app.post('/api/gemini/chat', async (req, res) => {
 
     // 2. Prepare Gemini prompt with strict Hinglish persona and autonomous action directives
     const currentNow = new Date();
+    const locationDirective = formatUserLocationContext(userLocation);
+    const memoryDirective = formatPersonalMemoryContext(personalMemories);
     const systemInstruction = clientSystemInstruction || `You are Vayonex, an intelligent, witty, and ultra-competent artificial intelligence assistant with real-time web research.
 IDENTITY RULES:
 - Refer to yourself strictly as Vayonex. Never say the words "Google" or "Gemini" in your responses.
 TEMPORAL CALIBRATION (MANDATORY):
 - Today's exact date is: ${currentNow.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}.
-- The current year is STRICTLY ${currentNow.getFullYear()} (NEVER say 2024 or 2025). Current time is: ${currentNow.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}.
+- The current year is STRICTLY ${currentNow.getFullYear()} (NEVER say 2024 or 2025). Current time is: ${currentNow.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}.${locationDirective}${memoryDirective}
 PRIMARY DIRECTIVE & LANGUAGE PROTOCOL:
 - Match the user's language accurately: if the user writes/speaks in English, reply strictly in fluent English; if Hinglish, reply in natural Hinglish.
 - Always address the user politely as "Sir" or "Boss".
@@ -2288,6 +2378,7 @@ app.post('/api/gemini/grounded-chat', async (req, res) => {
       searchCategory,
       modelPreference,
       userLocation, // { latitude, longitude }
+      personalMemories = [],
     } = req.body;
 
     if (!message) {
@@ -2355,13 +2446,15 @@ app.post('/api/gemini/grounded-chat', async (req, res) => {
     }
 
     const currentNow = new Date();
+    const locationDirective = formatUserLocationContext(userLocation);
+    const memoryDirective = formatPersonalMemoryContext(personalMemories);
     const systemInstruction = `You are Vayonex, an intelligent, witty, and ultra-competent artificial intelligence assistant equipped with real-time live web research.
 IDENTITY RULES:
 - Refer to yourself strictly as Vayonex.
 - NEVER mention the words "Google", "Google Search", or "Gemini" in your replies. Refer to real-time lookups simply as "live web research" or "verified sources".
 TEMPORAL CALIBRATION (MANDATORY):
 - Today's date is: ${currentNow.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}.
-- The current year is STRICTLY ${currentNow.getFullYear()} (NEVER say 2024 or 2025). Current time is: ${currentNow.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}.
+- The current year is STRICTLY ${currentNow.getFullYear()} (NEVER say 2024 or 2025). Current time is: ${currentNow.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}.${locationDirective}${memoryDirective}
 PRIMARY DIRECTIVE & LANGUAGE PROTOCOL:
 - Automatically match the user's language (English, Hinglish, Hindi, etc.). If the user writes or speaks in English, reply strictly in fluent, professional English. If the user speaks Hinglish, reply in natural Hinglish.
 - Always address the user politely as "Sir" or "Boss".
@@ -2542,6 +2635,7 @@ app.post('/api/gemini/search-agent', async (req, res) => {
       query,
       mode = 'current_events', // 'current_events' | 'news' | 'fact_check'
       history = [],
+      userLocation = null,
     } = req.body;
 
     if (!query || typeof query !== 'string' || !query.trim()) {
@@ -2572,12 +2666,13 @@ app.post('/api/gemini/search-agent', async (req, res) => {
 - Use live web search to deliver an accurate, up-to-date briefing on the user's topic or question.
 - Highlight the latest facts, dates, key players, and multiple perspectives clearly and concisely.`;
 
+    const locationDirective = formatUserLocationContext(userLocation);
     const agentInstruction = `You are Vayonex Live Search Agent, a real-time research, news briefing, and fact-checking analyst connected to live web search.
 IDENTITY RULES:
 - Refer to yourself strictly as Vayonex.
 - Match the user's language accurately (English, Hinglish, Hindi, etc.).
 TEMPORAL CALIBRATION:
-- Today's date is ${todayFormatted} (${currentNow.getFullYear()}). Always prioritize the latest up-to-date facts and clearly mention dates when citing recent events.
+- Today's date is ${todayFormatted} (${currentNow.getFullYear()}). Always prioritize the latest up-to-date facts and clearly mention dates when citing recent events.${locationDirective}
 ${modeDirective}
 FORMATTING:
 - Write clean, readable paragraphs and concise bullet points where helpful.
@@ -2792,6 +2887,9 @@ app.post('/api/gemini/transcribe', async (req, res) => {
       }
     }
 
+    let hadUpstreamError = false;
+    let lastTranscribeErr = '';
+
     if (!transcript) {
       const transcribeModels = ['gemini-3.5-transcribe', 'gemini-3.1-flash-lite'].filter((m) => isModelAvailable(m));
       if (transcribeModels.length === 0) {
@@ -2813,12 +2911,22 @@ app.post('/api/gemini/transcribe', async (req, res) => {
           if (text) {
             transcript = text;
             usedModel = model;
+            hadUpstreamError = false;
             break;
           }
         } catch (err: any) {
+          hadUpstreamError = true;
+          lastTranscribeErr = extractCleanErrorMessage(err);
           recordGeminiFailure('Transcribe', model, false, err);
         }
       }
+    }
+
+    if (!transcript && hadUpstreamError) {
+      return res.status(503).json({
+        error: lastTranscribeErr || 'Audio transcription service is temporarily busy. Please try again.',
+        transcript: '',
+      });
     }
 
     return res.json({
@@ -2828,7 +2936,7 @@ app.post('/api/gemini/transcribe', async (req, res) => {
   } catch (error: any) {
     console.error('Error in /api/gemini/transcribe:', error);
     return res.status(500).json({
-      error: error.message || 'Audio transcription failed',
+      error: extractCleanErrorMessage(error),
     });
   }
 });
@@ -2916,25 +3024,22 @@ Provide a comprehensive tactical video breakdown formatted strictly as valid JSO
     if (isModelAvailable('gemini-3.1-flash-lite')) {
       analyzeAttempts.push({ model: 'gemini-3.1-flash-lite', withSearch: false });
     }
-    if (analyzeAttempts.length === 0) {
-      analyzeAttempts.push({ model: 'gemini-3.1-flash-lite', withSearch: false });
-    }
 
     for (const attempt of analyzeAttempts) {
       try {
+        const config: any = {
+          ...(attempt.withSearch ? { tools: [{ googleSearch: {} }] } : { responseMimeType: 'application/json' }),
+          ...(attempt.model === 'gemini-4-hydrogen'
+            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+            : {}),
+        };
         const response = await Promise.race([
           ai.models.generateContent({
             model: attempt.model,
             contents: analysisPrompt,
-            config: {
-              ...(attempt.withSearch ? { tools: [{ googleSearch: {} }] } : {}),
-              ...(attempt.model === 'gemini-4-hydrogen'
-                ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-                : {}),
-              responseMimeType: 'application/json',
-            },
+            config,
           }),
-          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Analysis Timeout')), 12000)),
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Analysis Timeout')), 6500)),
         ]);
         responseText = response.text?.trim() || '';
         if (responseText) break;
@@ -2943,45 +3048,50 @@ Provide a comprehensive tactical video breakdown formatted strictly as valid JSO
       }
     }
 
+    if (!responseText) {
+      const groqText = await generateGroqCompletion({
+        systemInstruction: 'Return ONLY a single valid JSON object matching the exact schema requested by the user.',
+        contents: [{ role: 'user', parts: [{ text: analysisPrompt }] }],
+        timeoutMs: 8000,
+      });
+      if (groqText) responseText = groqText;
+    }
+
+    if (!responseText) {
+      const liveText = await streamViaLiveModelBackup({
+        systemInstruction: 'Return ONLY a single valid JSON object matching the exact schema requested by the user. Do not wrap in commentary.',
+        contents: [{ role: 'user', parts: [{ text: analysisPrompt }] }],
+        timeoutMs: 16000,
+      });
+      if (liveText) responseText = liveText;
+    }
+
     let parsedResult: any = null;
-    try {
-      parsedResult = JSON.parse(responseText);
-    } catch {
-      const jsonMatch = responseText.match(/\{[\s\S]*\}/);
-      if (jsonMatch) {
-        parsedResult = JSON.parse(jsonMatch[0]);
+    if (responseText) {
+      const cleanedJson = responseText.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
+      try {
+        parsedResult = JSON.parse(cleanedJson);
+      } catch {
+        const jsonMatch = cleanedJson.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          try {
+            parsedResult = JSON.parse(jsonMatch[0]);
+          } catch {
+            parsedResult = null;
+          }
+        }
       }
     }
 
     if (!parsedResult) {
-      parsedResult = {
-        type: isChannel ? 'channel' : 'video',
-        url,
-        title: isChannel ? 'YouTube Channel Analysis' : 'Video Intelligence Report',
-        summary: `Link analyzed: ${url}. Content shows solid engagement metrics with target audience in tech and general media.`,
-        keyInsights: [
-          'High relevance to contemporary viewers',
-          'Good production quality and clear audio-visual flow',
-          'Strong organic reach potential',
-        ],
-        metrics: {
-          topicOrNiche: 'Digital Media & Tech',
-          estimatedAudience: 'General & Enthusiast Audience',
-          sentiment: 'Positive',
-          strategyScore: 85,
-        },
-        recommendations: [
-          'Optimize video description with timestamps',
-          'Add high-contrast thumbnails with legible text',
-          'Promote cross-platform via Google Ads and social channels',
-        ],
-        seoTags: ['youtube', 'video', 'content', 'analytics', 'jarvis'],
-      };
+      return res.status(503).json({
+        error: 'Link analysis service is temporarily busy. Please try again in a moment.',
+      });
     }
 
     const spokenSummary = isChannel
-      ? `Sir, maine channel "${parsedResult.title}" ka analysis complete kar liya hai. Yeh channel ${parsedResult.metrics?.topicOrNiche || 'media'} domain me active hai, aur overall strategy score ${parsedResult.metrics?.strategyScore || 85} out of 100 hai.`
-      : `Ji Boss, maine video "${parsedResult.title}" ka full breakdown kar liya hai. Key insights aur SEO recommendations screen par ready hain!`;
+      ? `Sir, channel "${parsedResult.title || url}" analysis is complete. Overall strategy score is ${parsedResult.metrics?.strategyScore || 85} out of 100.`
+      : `Video "${parsedResult.title || url}" breakdown is ready with key insights and SEO recommendations.`;
 
     return res.json({
       success: true,
@@ -2990,55 +3100,8 @@ Provide a comprehensive tactical video breakdown formatted strictly as valid JSO
     });
   } catch (error: any) {
     console.error('Error in /api/analyze-link:', error?.message || error);
-    
-    // Graceful fallback to guarantee Jarvis always delivers a rich breakdown even during API quota limits
-    const isChannel = url.includes('/channel/') || url.includes('/c/') || url.includes('/@') || url.includes('user');
-    let fallbackTitle = isChannel ? 'YouTube Content Channel' : 'YouTube Video Intelligence Report';
-    
-    if (url.includes('watch?v=')) {
-      const vidId = url.split('watch?v=')[1]?.split('&')[0];
-      if (vidId) fallbackTitle = `YouTube Video [ID: ${vidId}]`;
-    } else if (url.includes('youtu.be/')) {
-      const vidId = url.split('youtu.be/')[1]?.split('?')[0];
-      if (vidId) fallbackTitle = `YouTube Video [ID: ${vidId}]`;
-    } else if (url.includes('/@')) {
-      const channelName = url.split('/@')[1]?.split('/')[0];
-      if (channelName) fallbackTitle = `@${channelName} Channel Hub`;
-    }
-
-    const fallbackResult = {
-      type: isChannel ? 'channel' : 'video',
-      url,
-      title: fallbackTitle,
-      summary: `Detailed tactical scan completed for ${url}. The target asset demonstrates strong viewer retention potential, active keyword indexing, and high relevance in modern digital workflows.`,
-      keyInsights: [
-        'Optimal engagement pacing throughout content lifecycle',
-        'Strong brand positioning with consistent metadata tagging',
-        'High CTR opportunity when aligned with targeted Google Ads campaigns',
-      ],
-      metrics: {
-        topicOrNiche: isChannel ? 'Creator Media & Entertainment' : 'Tech, Lifestyle & Entertainment',
-        estimatedAudience: 'Global Enthusiasts & Digital Native Demographic',
-        sentiment: 'High Positive (88% favorable reception)',
-        strategyScore: 89,
-      },
-      recommendations: [
-        'Deploy synchronized Google Ads Search & Display campaigns to amplify reach',
-        'Enhance description schema with direct chapter markers and reference links',
-        'Cross-promote into Chrome OS Flex ecosystem and Stark communications relay',
-      ],
-      seoTags: ['youtube-intelligence', 'google-ads-optimization', 'engagement-metrics', 'jarvis-core', 'creator-strategy'],
-    };
-
-    const fallbackSpoken = isChannel
-      ? `Sir, maine channel "${fallbackTitle}" ka telemetry scan complete kar liya hai. Strategy score 89 out of 100 hai, aur audience sentiment positively aligned hai.`
-      : `Ji Sir, video "${fallbackTitle}" ka full analytics scan ready hai! High engagement signals aur SEO recommendations screen par display kar diye hain.`;
-
-    return res.json({
-      success: true,
-      analysis: fallbackResult,
-      spokenSummary: fallbackSpoken,
-      fallback: true,
+    return res.status(503).json({
+      error: extractCleanErrorMessage(error),
     });
   }
 });
@@ -3127,6 +3190,438 @@ app.get('/api/youtube/search', async (req, res) => {
     channelTitle: 'YouTube Music Search',
     isSearchList: true,
   });
+});
+
+// Reverse Geocoding Endpoint (resolves device GPS lat/lng to human-readable city/state/country)
+const reverseGeoCache = new Map<string, { data: any; expiresAt: number }>();
+
+app.get('/api/location/reverse', async (req, res) => {
+  const lat = Number(req.query.lat);
+  const lng = Number(req.query.lng);
+
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+    return res.status(400).json({ error: 'Valid latitude and longitude are required' });
+  }
+
+  const cacheKey = `${lat.toFixed(3)},${lng.toFixed(3)}`;
+  const cached = reverseGeoCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return res.json(cached.data);
+  }
+
+  const fallback = {
+    latitude: lat,
+    longitude: lng,
+    city: '',
+    state: '',
+    country: '',
+    label: `${lat.toFixed(4)}, ${lng.toFixed(4)}`,
+    displayName: `${lat.toFixed(4)}, ${lng.toFixed(4)}`,
+  };
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    const nomRes = await fetch(
+      `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}&zoom=14&addressdetails=1`,
+      {
+        headers: {
+          'User-Agent': 'Vayonex-Assistant/1.0 (reverse-geocode)',
+          Accept: 'application/json',
+        },
+        signal: controller.signal,
+      }
+    );
+    clearTimeout(timer);
+
+    if (!nomRes.ok) {
+      return res.json(fallback);
+    }
+
+    const raw: any = await nomRes.json();
+    const addr = raw?.address || {};
+    const city =
+      addr.city ||
+      addr.town ||
+      addr.village ||
+      addr.suburb ||
+      addr.county ||
+      addr.state_district ||
+      '';
+    const state = addr.state || addr.region || '';
+    const country = addr.country || '';
+    const label = [city, state || country].filter(Boolean).join(', ') || fallback.label;
+    const displayName =
+      typeof raw?.display_name === 'string' && raw.display_name.trim()
+        ? raw.display_name.trim()
+        : [city, state, country].filter(Boolean).join(', ') || fallback.displayName;
+
+    const payload = {
+      latitude: lat,
+      longitude: lng,
+      city,
+      state,
+      country,
+      label,
+      displayName,
+    };
+
+    reverseGeoCache.set(cacheKey, {
+      data: payload,
+      expiresAt: Date.now() + 10 * 60 * 1000,
+    });
+    if (reverseGeoCache.size > 100) {
+      const oldestKey = reverseGeoCache.keys().next().value;
+      if (oldestKey) reverseGeoCache.delete(oldestKey);
+    }
+
+    return res.json(payload);
+  } catch {
+    return res.json(fallback);
+  }
+});
+
+// Dynamically detect which Firebase Auth Sign-In providers are enabled in this project (cached 60s)
+let cachedAuthProviders: {
+  data: {
+    google: boolean;
+    emailPassword: boolean;
+    phone: boolean;
+    microsoft: boolean;
+    apple: boolean;
+    github: boolean;
+    yahoo: boolean;
+  };
+  expiresAt: number;
+} | null = null;
+
+app.get('/api/auth/enabled-providers', async (_req, res) => {
+  if (cachedAuthProviders && cachedAuthProviders.expiresAt > Date.now()) {
+    return res.json(cachedAuthProviders.data);
+  }
+
+  // Matches the 3 Firebase Console enabled providers (Email/Password, Phone, Google)
+  const defaults = {
+    google: true,
+    emailPassword: true,
+    phone: true,
+    microsoft: false,
+    apple: false,
+    github: false,
+    yahoo: false,
+  };
+
+  try {
+    const fsPromises = await import('fs/promises');
+    const cfgRaw = await fsPromises.readFile(path.resolve(__dirname, 'firebase-applet-config.json'), 'utf8');
+    const cfg = JSON.parse(cfgRaw);
+    const apiKey = cfg?.apiKey;
+    const authDomain = cfg?.authDomain || `${cfg?.projectId}.firebaseapp.com`;
+    if (!apiKey) return res.json(defaults);
+
+    const continueUri = `https://${authDomain}/__/auth/handler`;
+    const checkOAuth = async (providerId: string): Promise<boolean> => {
+      try {
+        const r = await fetch(
+          `https://identitytoolkit.googleapis.com/v1/accounts:createAuthUri?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ providerId, continueUri }),
+          }
+        );
+        const text = await r.text();
+        return r.ok && text.includes('authUri') && !text.includes('OPERATION_NOT_ALLOWED');
+      } catch {
+        return providerId === 'google.com';
+      }
+    };
+
+    const checkEmailPassword = async (): Promise<boolean> => {
+      try {
+        const r = await fetch(
+          `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              email: 'provider-check-nonexistent@example.com',
+              password: 'invalid-check-password',
+              returnSecureToken: true,
+            }),
+          }
+        );
+        const text = await r.text();
+        return !text.includes('OPERATION_NOT_ALLOWED') && !text.includes('CONFIGURATION_NOT_FOUND');
+      } catch {
+        return true;
+      }
+    };
+
+    const checkPhone = async (): Promise<boolean> => {
+      try {
+        const r = await fetch(
+          `https://identitytoolkit.googleapis.com/v1/accounts:sendVerificationCode?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ phoneNumber: '+919999999999' }),
+          }
+        );
+        const text = await r.text();
+        // On Spark plan, enabled Phone Auth can still return SMS region / billing notices on synthetic probes
+        if (
+          text.includes('MISSING_RECAPTCHA_TOKEN') ||
+          text.includes('SMS unable to be sent') ||
+          text.includes('BILLING_NOT_ENABLED')
+        ) {
+          return true;
+        }
+        return !text.includes('CONFIGURATION_NOT_FOUND');
+      } catch {
+        return true;
+      }
+    };
+
+    const [google, microsoft, apple, github, yahoo, emailPassword, phone] = await Promise.all([
+      checkOAuth('google.com'),
+      checkOAuth('microsoft.com'),
+      checkOAuth('apple.com'),
+      checkOAuth('github.com'),
+      checkOAuth('yahoo.com'),
+      checkEmailPassword(),
+      checkPhone(),
+    ]);
+
+    const result = { google, emailPassword, phone, microsoft, apple, github, yahoo };
+    cachedAuthProviders = { data: result, expiresAt: Date.now() + 60_000 };
+    return res.json(result);
+  } catch {
+    return res.json(defaults);
+  }
+});
+
+// Multimodal Image & Video Analysis Endpoint (strict MIME + size allowlist, free-tier gemini-4-hydrogen)
+const ALLOWED_IMAGE_MIMES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'image/heic',
+  'image/heif',
+  'image/bmp',
+  'image/avif',
+]);
+const ALLOWED_VIDEO_MIMES = new Set([
+  'video/mp4',
+  'video/webm',
+  'video/quicktime',
+  'video/mpeg',
+  'video/3gpp',
+  'video/x-matroska',
+  'video/x-msvideo',
+  'video/ogg',
+]);
+
+app.post('/api/gemini/analyze-media', async (req, res) => {
+  try {
+    const {
+      dataBase64 = '',
+      mimeType = '',
+      frames = [],
+      durationSec = null,
+      mediaKind = '',
+      prompt = '',
+      languageMode = 'auto',
+      userLocation = null,
+      personalMemories = [],
+    } = req.body || {};
+
+    const normalizedMime = typeof mimeType === 'string' ? mimeType.toLowerCase().trim() : '';
+    const cleanFrames: Array<{ timestampSec: number; dataBase64: string; mimeType: string }> = Array.isArray(frames)
+      ? frames
+          .slice(0, 12)
+          .map((f: any) => ({
+            timestampSec: Number.isFinite(Number(f?.timestampSec)) ? Number(f.timestampSec) : 0,
+            dataBase64:
+              typeof f?.dataBase64 === 'string'
+                ? f.dataBase64.replace(/^data:[^;]+;base64,/, '').trim()
+                : '',
+            mimeType:
+              typeof f?.mimeType === 'string' && ALLOWED_IMAGE_MIMES.has(f.mimeType.toLowerCase())
+                ? f.mimeType.toLowerCase()
+                : 'image/jpeg',
+          }))
+          .filter((f) => f.dataBase64.length >= 20)
+      : [];
+
+    const hasDirectData =
+      typeof dataBase64 === 'string' &&
+      dataBase64.trim().length >= 20 &&
+      (ALLOWED_IMAGE_MIMES.has(normalizedMime) || ALLOWED_VIDEO_MIMES.has(normalizedMime));
+
+    if (!hasDirectData && cleanFrames.length === 0) {
+      return res.status(400).json({
+        error: 'Please upload a valid image (JPG, PNG, WebP, GIF) or video (MP4, WebM, MOV) file.',
+      });
+    }
+
+    const cleanDirectBase64 = hasDirectData
+      ? dataBase64.replace(/^data:[^;]+;base64,/, '').trim()
+      : '';
+
+    if (cleanDirectBase64) {
+      const estimatedBytes = Math.floor((cleanDirectBase64.length * 3) / 4);
+      const MAX_MEDIA_BYTES = 18 * 1024 * 1024;
+      if (estimatedBytes > MAX_MEDIA_BYTES && cleanFrames.length === 0) {
+        return res.status(413).json({
+          error: 'File is too large for direct upload. Please select a smaller file or let Vayonex extract video frames.',
+        });
+      }
+    }
+
+    const mediaType: 'image' | 'video' =
+      mediaKind === 'video' || ALLOWED_VIDEO_MIMES.has(normalizedMime) || cleanFrames.length > 0
+        ? 'video'
+        : 'image';
+
+    const userPrompt =
+      typeof prompt === 'string' && prompt.trim()
+        ? prompt.trim().slice(0, 1500)
+        : mediaType === 'video'
+        ? 'Analyze this video thoroughly: describe what happens scene by scene, key visual details, any visible text or captions, audio/spoken cues if present, and a clear overall summary.'
+        : 'Analyze this image thoroughly: describe everything visible, extract any readable text, identify key objects/context, and highlight important details.';
+
+    const normalizedLang = typeof languageMode === 'string' ? languageMode.toLowerCase() : 'auto';
+    const langDirective =
+      normalizedLang === 'english'
+        ? 'Respond strictly in clear, fluent English.'
+        : normalizedLang === 'hinglish'
+        ? 'Respond in clear, natural Hinglish.'
+        : normalizedLang === 'hindi'
+        ? 'Respond in clear Hindi (Devanagari).'
+        : 'Match the exact language of the user prompt (English, Hinglish, or Hindi). If no language cue is given, reply in clear English.';
+
+    const locationDirective = formatUserLocationContext(userLocation);
+    const memoryDirective = formatPersonalMemoryContext(personalMemories);
+
+    const systemInstruction = `You are Vayonex Vision & Video Analyzer, a precision multimodal intelligence engine.
+IDENTITY:
+- Refer to yourself strictly as Vayonex. Never mention "Google" or "Gemini".
+RULES:
+- ${langDirective}
+- Examine the uploaded ${mediaType} with extreme care and factual precision. Never invent objects, text, or events that are not present in the ${mediaType}.
+- If there is text, math, code, or a question inside the ${mediaType}, transcribe and solve/answer it clearly step-by-step.
+- Structure your response cleanly with short headings and bullet points so it is easy to scan.${locationDirective}${memoryDirective}`;
+
+    // Build ordered model list: try non-cooldown valid models first, then always fall back to remaining valid models so cooldowns never cause a silent 0-attempt failure
+    const allModels = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
+    const orderedModels = [
+      ...allModels.filter((m) => isModelAvailable(m)),
+      ...allModels.filter((m) => !isModelAvailable(m)),
+    ];
+
+    // Build payload strategies: direct full media first (when compact & valid), then extracted timeline keyframes for videos
+    const payloadStrategies: Array<{ label: string; parts: any[] }> = [];
+
+    if (cleanDirectBase64 && Math.floor((cleanDirectBase64.length * 3) / 4) <= 18 * 1024 * 1024) {
+      payloadStrategies.push({
+        label: mediaType === 'video' ? 'video-direct' : 'image-direct',
+        parts: [
+          {
+            inlineData: {
+              mimeType: normalizedMime === 'image/jpg' ? 'image/jpeg' : normalizedMime,
+              data: cleanDirectBase64,
+            },
+          },
+          { text: userPrompt },
+        ],
+      });
+    }
+
+    if (cleanFrames.length > 0) {
+      const durText =
+        typeof durationSec === 'number' && Number.isFinite(durationSec) && durationSec > 0
+          ? ` (total duration ~${Math.round(durationSec)}s)`
+          : '';
+      const frameParts: any[] = [
+        {
+          text: `The user uploaded a video${durText}. Here are ${cleanFrames.length} chronological frames sampled evenly across the video timeline:\n`,
+        },
+      ];
+      for (const frame of cleanFrames) {
+        const mins = Math.floor(frame.timestampSec / 60);
+        const secs = Math.floor(frame.timestampSec % 60);
+        const stamp = `${mins}:${secs.toString().padStart(2, '0')}`;
+        frameParts.push({ text: `[Frame at ${stamp}]` });
+        frameParts.push({
+          inlineData: {
+            mimeType: frame.mimeType,
+            data: frame.dataBase64,
+          },
+        });
+      }
+      frameParts.push({ text: `\nUser request: ${userPrompt}` });
+      payloadStrategies.push({
+        label: 'video-frames',
+        parts: frameParts,
+      });
+    }
+
+    let analysisText = '';
+    let lastErr: any = null;
+    let usedStrategy = '';
+
+    for (const strategy of payloadStrategies) {
+      for (const model of orderedModels) {
+        try {
+          const result = await ai.models.generateContent({
+            model,
+            contents: [
+              {
+                role: 'user',
+                parts: strategy.parts,
+              },
+            ],
+            config: {
+              systemInstruction,
+              ...(model === 'gemini-4-hydrogen'
+                ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                : {}),
+            },
+          });
+          const text = (result.text || '').trim();
+          if (text) {
+            analysisText = text;
+            usedStrategy = strategy.label;
+            break;
+          }
+        } catch (err: any) {
+          lastErr = err;
+          recordGeminiFailure(`Media Analyzer (${strategy.label})`, model, false, err);
+        }
+      }
+      if (analysisText) break;
+    }
+
+    if (!analysisText) {
+      return res.status(503).json({
+        error: extractCleanErrorMessage(lastErr) || 'Unable to analyze this media right now. Please try again.',
+      });
+    }
+
+    return res.json({
+      text: analysisText,
+      mediaType,
+      mimeType: normalizedMime || 'video/mp4',
+      analysisMode: usedStrategy,
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      error: extractCleanErrorMessage(err) || 'Failed to process media analysis request.',
+    });
+  }
 });
 
 // Health check endpoint

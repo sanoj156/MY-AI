@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { audioFx } from '../services/audioFx';
 import { voiceService } from '../services/voiceService';
+import { locationService } from '../services/locationService';
 import { LiveAudioWaveform, WaveformMode } from './LiveAudioWaveform';
 
 interface LiveVoiceModalProps {
@@ -1263,7 +1264,13 @@ export const LiveVoiceModal: React.FC<LiveVoiceModalProps> = ({
 
       setStatusMessage('Connecting Live Voice Assistant...');
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${proto}//${window.location.host}/live?lang=${encodeURIComponent(liveLang)}&mode=voice`;
+      const activeLoc = locationService.getLocationPayload();
+      const locParams = activeLoc
+        ? `&lat=${encodeURIComponent(activeLoc.latitude)}&lng=${encodeURIComponent(activeLoc.longitude)}${
+            activeLoc.label ? `&loc=${encodeURIComponent(activeLoc.label)}` : ''
+          }`
+        : '';
+      const wsUrl = `${proto}//${window.location.host}/live?lang=${encodeURIComponent(liveLang)}&mode=voice${locParams}`;
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 

@@ -74,6 +74,7 @@ export interface EmailMessage {
 export type AppHubTab = 
   | 'hud'
   | 'aichat'
+  | 'creator'
   | 'diagnostics'
   | 'chromeos'
   | 'windows'
@@ -85,7 +86,8 @@ export type AppHubTab =
   | 'gemini' 
   | 'chrome' 
   | 'facebook'
-  | 'live-voice';
+  | 'live-voice'
+  | 'owner';
 
 export interface LinkAnalysisResult {
   type: 'video' | 'channel' | 'generic';

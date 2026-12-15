@@ -282,9 +282,9 @@ export const ChromeOSFlexHub: React.FC<ChromeOSFlexHubProps> = ({
 
   // Keep Notes state
   const [notesList, setNotesList] = useState([
-    { id: 'n1', title: 'Mark 85 Upgrades', content: 'Improve micro-repulsor recharge cycle by 12%', done: false },
-    { id: 'n2', title: 'Stark Tower Security', content: 'Verify perimeter energy shields at 18:00', done: true },
-    { id: 'n3', title: 'Groceries for Lab', content: 'Cheeseburgers, espresso beans, green juice', done: false },
+    { id: 'n1', title: 'Core Neural Upgrades', content: 'Optimize real-time streaming response cycle by 12%', done: false },
+    { id: 'n2', title: 'Vayonex Security Check', content: 'Verify perimeter smart home sensors at 18:00', done: true },
+    { id: 'n3', title: 'Daily Supplies', content: 'Coffee beans, notebooks, USB-C hub', done: false },
   ]);
   const [newNoteTitle, setNewNoteTitle] = useState('');
   const [newNoteContent, setNewNoteContent] = useState('');
@@ -292,11 +292,11 @@ export const ChromeOSFlexHub: React.FC<ChromeOSFlexHubProps> = ({
   // Linux Terminal state
   const [terminalLines, setTerminalLines] = useState<string[]>([
     'Linux chromeos-flex 6.6.137-08722 #1 SMP PREEMPT_DYNAMIC x86_64 GNU/Linux',
-    'crostini@stark-tower:~$ uptime',
+    'crostini@vayonex:~$ uptime',
     ' 13:30:15 up 4 days,  6:42,  1 user,  load average: 0.18, 0.22, 0.15',
-    'crostini@stark-tower:~$ uname -a',
-    'Linux Crostini 6.6 ChromeOS Flex Stark Core v5.0',
-    'crostini@stark-tower:~$ ',
+    'crostini@vayonex:~$ uname -a',
+    'Linux Crostini 6.6 Cloud OS Vayonex Core v5.0',
+    'crostini@vayonex:~$ ',
   ]);
   const [terminalInput, setTerminalInput] = useState('');
 
@@ -359,15 +359,12 @@ export const ChromeOSFlexHub: React.FC<ChromeOSFlexHubProps> = ({
         body: JSON.stringify({ url: targetUrl }),
       });
 
-      if (res.ok) {
-        const data = await res.json();
+      const data: any = await res.json().catch(() => ({}));
+      if (res.ok && data?.analysis) {
         setAnalyzerResult(data.analysis);
         audioFx.playAcknowledge();
-        if (data.spokenSummary) {
-          voiceService.speak(data.spokenSummary);
-        }
       } else {
-        setAnalyzerError(`Analysis failed with status ${res.status}. Check link validity.`);
+        setAnalyzerError(data?.error || `Analysis failed with status ${res.status}. Please check link validity.`);
       }
     } catch (err: any) {
       setAnalyzerError(err.message || 'Error communicating with analysis core.');
@@ -376,7 +373,7 @@ export const ChromeOSFlexHub: React.FC<ChromeOSFlexHubProps> = ({
     }
   };
 
-  // One-Click "Connect All Chrome OS Flex Apps" with realistic scan sequence
+  // One-Click "Connect All Cloud OS Apps" with realistic scan sequence
   const handleConnectAllApps = () => {
     audioFx.playClick();
     setIsConnectingAll(true);
@@ -392,7 +389,6 @@ export const ChromeOSFlexHub: React.FC<ChromeOSFlexHubProps> = ({
         setApps((prev) => prev.map((app) => ({ ...app, isConnected: true })));
         notificationService.setAllAppsConnected(true);
         audioFx.playAcknowledge();
-        voiceService.speak("Stark Tower Chrome OS Flex ke sabhi 19 apps connect aur synchronize ho gaye hain, Sir. Live notification relay active hai!");
       }
     }, 250);
   };

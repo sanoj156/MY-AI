@@ -23,6 +23,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { audioFx } from '../../services/audioFx';
+import { useUserLocation } from '../../services/locationService';
 import { LiveVoiceModal } from '../LiveVoiceModal';
 import { GroundingMode, GeminiModelTier, GroundingSource } from '../../types';
 
@@ -65,8 +66,23 @@ export const GeminiHub: React.FC<GeminiHubProps> = ({
   const [selectedMode, setSelectedMode] = useState<GroundingMode>('search');
   const [selectedModel, setSelectedModel] = useState<GeminiModelTier>('gemini-4-hydrogen');
   const [isLoading, setIsLoading] = useState(false);
-  const [userLocation, setUserLocation] = useState<{ latitude: number; longitude: number } | null>(null);
-  const [locationStatus, setLocationStatus] = useState<string>('Location: Default (San Francisco)');
+  const {
+    status: geoStatus,
+    latitude: geoLat,
+    longitude: geoLng,
+    label: geoLabel,
+    errorMessage: geoError,
+    locationPayload: userLocation,
+    requestLocation,
+  } = useUserLocation();
+  const locationStatus =
+    geoStatus === 'requesting'
+      ? 'Acquiring GPS coordinates...'
+      : geoStatus === 'granted' && geoLat !== null && geoLng !== null
+      ? `GPS Active: ${geoLabel || `${geoLat.toFixed(4)}, ${geoLng.toFixed(4)}`}`
+      : geoStatus === 'denied'
+      ? geoError || 'Location access denied. Allow permission in browser settings.'
+      : 'Location: Not enabled (Click Calibrate GPS)';
   const [lastLatencyMs, setLastLatencyMs] = useState<number | null>(420);
 
   // Live Voice Modal trigger
@@ -88,29 +104,11 @@ export const GeminiHub: React.FC<GeminiHubProps> = ({
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, isLoading]);
 
-  // Request user geolocation for accurate Google Maps Grounding
-  const handleDetectLocation = () => {
-    if ('geolocation' in navigator) {
-      setLocationStatus('Acquiring GPS coordinates...');
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          const coords = {
-            latitude: pos.coords.latitude,
-            longitude: pos.coords.longitude,
-          };
-          setUserLocation(coords);
-          setLocationStatus(
-            `GPS Active: ${coords.latitude.toFixed(4)}, ${coords.longitude.toFixed(4)}`
-          );
-          audioFx.playAcknowledge();
-        },
-        (err) => {
-          console.warn('Geolocation error:', err);
-          setLocationStatus('GPS Access denied. Using standard spatial indexing.');
-        }
-      );
-    } else {
-      setLocationStatus('Geolocation API not supported in this browser.');
+  // Request user geolocation via shared locationService
+  const handleDetectLocation = async () => {
+    const result = await requestLocation();
+    if (result.status === 'granted') {
+      audioFx.playAcknowledge();
     }
   };
 
@@ -165,6 +163,7 @@ export const GeminiHub: React.FC<GeminiHubProps> = ({
           body: JSON.stringify({
             message: userMsgText,
             history: historyPayload,
+            userLocation: userLocation,
           }),
         });
         const backupData: any = await backupRes.json().catch(() => ({}));

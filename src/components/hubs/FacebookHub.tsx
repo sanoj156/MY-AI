@@ -9,32 +9,42 @@ interface FacebookHubProps {
 export const FacebookHub: React.FC<FacebookHubProps> = ({ onVoiceCommandHint }) => {
   const [postDraft, setPostDraft] = useState('');
 
+  const openExternalSafely = (url: string) => {
+    const a = document.createElement('a');
+    a.href = url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  };
+
   const handleShareToFacebook = (e: React.FormEvent) => {
     e.preventDefault();
     audioFx.playAcknowledge();
     const shareUrl = postDraft.trim()
       ? `https://www.facebook.com/sharer/sharer.php?quote=${encodeURIComponent(postDraft.trim())}&u=${encodeURIComponent(window.location.href)}`
       : 'https://www.facebook.com';
-    window.open(shareUrl, '_blank');
+    openExternalSafely(shareUrl);
   };
 
   const simulatedFeeds = [
     {
-      author: 'Stark Industries R&D Group',
+      author: 'Vayonex R&D Group',
       time: '18m ago',
-      content: 'Arc Reactor Clean Grid Initiative phase 4 deployment scheduled for Malibu & New York sectors.',
+      content: 'Clean Grid AI Initiative phase 4 deployment scheduled for regional telemetry sectors.',
       reactions: '1.2K likes • 84 comments',
     },
     {
-      author: 'Avengers Tactical Operations',
+      author: 'Vayonex Operations Desk',
       time: '2h ago',
-      content: 'Mission recap: Global satellite shield matrix sync completed without anomalies.',
+      content: 'Status update: Global satellite communications relay sync completed without anomalies.',
       reactions: '4.8K likes • 312 comments',
     },
     {
-      author: 'Pepper Potts',
+      author: 'Vayonex Community',
       time: '5h ago',
-      content: 'Annual Stark Foundation charity gala tickets are now available.',
+      content: 'Annual developer showcase registration is now open for early members.',
       reactions: '950 likes • 45 comments',
     },
   ];
@@ -99,7 +109,7 @@ export const FacebookHub: React.FC<FacebookHubProps> = ({ onVoiceCommandHint }) 
       <div className="space-y-3">
         <div className="text-xs font-mono-tech text-cyan-400 uppercase tracking-widest flex items-center gap-2">
           <Users className="w-4 h-4" />
-          <span>Stark Social Intelligence Feed Simulator</span>
+          <span>Vayonex Social Feed Monitor</span>
         </div>
 
         <div className="space-y-3">
@@ -115,16 +125,15 @@ export const FacebookHub: React.FC<FacebookHubProps> = ({ onVoiceCommandHint }) 
               <p className="text-xs text-slate-300 font-sans leading-relaxed">{feed.content}</p>
               <div className="flex items-center gap-4 pt-1 text-[11px] font-mono-tech text-cyan-400/80">
                 <span>{feed.reactions}</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    audioFx.playClick();
-                    window.open('https://www.facebook.com', '_blank');
-                  }}
+                <a
+                  href="https://www.facebook.com"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => audioFx.playClick()}
                   className="flex items-center gap-1 cursor-pointer hover:underline text-cyan-400 hover:text-cyan-300"
                 >
                   <MessageCircle className="w-3 h-3" /> Discuss
-                </button>
+                </a>
               </div>
             </div>
           ))}
