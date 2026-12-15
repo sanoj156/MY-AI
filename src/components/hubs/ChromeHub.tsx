@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { Compass, ExternalLink, Globe, ArrowRight, Bookmark, ShieldCheck, Terminal, Cpu, HardDrive, Wifi, CheckCircle, X } from 'lucide-react';
 import { audioFx } from '../../services/audioFx';
 import { voiceService } from '../../services/voiceService';
+import { auth } from '../../services/firebaseAuth';
+import { logUserSearchQuery } from '../../services/firestoreDb';
 
 interface ChromeHubProps {
   onVoiceCommandHint?: (hint: string) => void;
@@ -25,6 +27,7 @@ export const ChromeHub: React.FC<ChromeHubProps> = ({ onVoiceCommandHint }) => {
     if (!urlInput.trim()) return;
     audioFx.playClick();
     let target = urlInput.trim();
+    void logUserSearchQuery(auth.currentUser, target, 'browser');
     if (!target.startsWith('http://') && !target.startsWith('https://')) {
       if (target.includes('.') && !target.includes(' ')) {
         target = `https://${target}`;

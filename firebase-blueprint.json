@@ -528,7 +528,7 @@
         },
         "authChannel": {
           "type": "string",
-          "enum": ["gmail", "username", "phone"],
+          "enum": ["gmail", "username", "phone", "guest"],
           "maxLength": 16
         },
         "query": {
@@ -537,7 +537,7 @@
         },
         "source": {
           "type": "string",
-          "enum": ["aichat", "search", "voice"],
+          "enum": ["aichat", "search", "voice", "youtube", "browser"],
           "maxLength": 20
         },
         "dateKey": {
@@ -583,7 +583,7 @@
         },
         "authChannel": {
           "type": "string",
-          "enum": ["gmail", "username", "phone"],
+          "enum": ["gmail", "username", "phone", "guest"],
           "maxLength": 16
         },
         "dateKey": {

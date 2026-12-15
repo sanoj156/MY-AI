@@ -73,7 +73,9 @@ import {
   subscribeUserPersonalMemories,
   upsertDirectoryUser,
   logVisitOrLoginEvent,
+  logPublicVisitEvent,
   logUserSearchQuery,
+  getTodayDateKey,
   PersonalMemoryRecord,
 } from './services/firestoreDb';
 import { audioFx } from './services/audioFx';
@@ -232,26 +234,29 @@ export default function App() {
         void registerUserDevice(user, getOrCreateDeviceId(), getDeviceFriendlyLabel()).catch(() => {});
         void locationService.syncCurrentLocationToCloud(false);
 
-        // Record verified user directory file + visit/login analytics (deduplicated per tab session)
+        // Record verified user directory file + visit/login analytics (deduplicated per tab/day)
         if (isUserCloudSyncEligible(user)) {
-          const sessionKey = `vayonex_session_logged_${user.uid}`;
-          const alreadyLoggedSession =
-            typeof sessionStorage !== 'undefined' && sessionStorage.getItem(sessionKey) === '1';
+          const today = getTodayDateKey();
+          const loginSessionKey = `vayonex_login_logged_${today}_${user.uid}`;
+          const alreadyLoggedLogin =
+            typeof sessionStorage !== 'undefined' && sessionStorage.getItem(loginSessionKey) === '1';
           const permSnap = permissionsService.toFirestoreMap();
           const locLabel = locationService.getState().label || '';
           void upsertDirectoryUser(user, {
             permissions: permSnap,
             locationLabel: locLabel,
-            incrementVisit: !alreadyLoggedSession,
-            incrementLogin: !alreadyLoggedSession,
+            incrementVisit: !alreadyLoggedLogin,
+            incrementLogin: !alreadyLoggedLogin,
           });
-          if (!alreadyLoggedSession) {
+          void logPublicVisitEvent(user);
+          if (!alreadyLoggedLogin) {
             try {
-              sessionStorage.setItem(sessionKey, '1');
+              sessionStorage.setItem(loginSessionKey, '1');
             } catch {}
-            void logVisitOrLoginEvent(user, 'visit');
             void logVisitOrLoginEvent(user, 'login');
           }
+        } else {
+          void logPublicVisitEvent(null);
         }
 
         fetchOwnerAppSettings()
@@ -264,6 +269,8 @@ export default function App() {
         setIsAuthenticated(false);
         setUserProfile(null);
         setOwnerBroadcastMessage('');
+        // Count normal / guest visitor immediately upon opening Vayonex (deduplicated per tab/day)
+        void logPublicVisitEvent(null);
       }
     );
 
@@ -738,6 +745,7 @@ export default function App() {
     setIsGuestMode(true);
     setHasEnteredApp(true);
     setActiveTab('aichat');
+    void logPublicVisitEvent(null);
   }, []);
 
   // Interactive Dark-Room Pull-Cord Lamp Entry Screen

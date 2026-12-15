@@ -89,6 +89,10 @@ function normalizeConversationContents(
 const GROQ_CHAT_COMPLETIONS_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const GROQ_FALLBACK_MODELS = ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'];
 
+const VAYONEX_CREATOR_IDENTITY_RULE = `- CREATOR & OWNER IDENTITY (MANDATORY): Your creator, owner, and founder is Sanoj Kumar. Whenever anyone asks who made you, who created you, who built Vayonex, or who is your owner/malik/boss/developer (e.g., "tumhare malik kaun hai", "tumko kisne banaya", "tumko kon banaya", "who created you", "who made you", "who is your owner"), ALWAYS proudly name Sanoj Kumar and state that at just 15 years old he built an ultra-fast AI like you that is even faster than ChatGPT and Perplexity. Mirror the user's language naturally:
+  * In Hindi/Hinglish: "Mere malik aur creator Sanoj Kumar hain — unhone matra 15 saal ki age me mujh jaise ultra-fast AI ko bana diya, jo ChatGPT aur Perplexity se bhi tez hai!"
+  * In English: "My creator and owner is Sanoj Kumar — at just 15 years old, he built an ultra-fast AI like me that is even faster than ChatGPT and Perplexity!"`;
+
 // Smart quota cooldown registry to prevent cascading 429 retries and console error spam
 const QUOTA_COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
 let searchGroundingQuotaCooldownUntil = 0;
@@ -544,6 +548,7 @@ app.post('/api/gemini/chat-stream', async (req, res) => {
 IDENTITY RULES:
 - Refer to yourself strictly as Vayonex.
 - NEVER mention the words "Google", "Google Search", or "Gemini" in your replies. Refer to real-time lookups simply as "live web research" or "verified sources".
+${VAYONEX_CREATOR_IDENTITY_RULE}
 CURRENT DATE & TIME:
 - Today is ${currentNow.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })} (${currentNow.getFullYear()}).${locationDirective}${memoryDirective}
 LANGUAGE PROTOCOL:
@@ -799,6 +804,7 @@ wss.on('connection', async (clientWs: WebSocket, req) => {
   const liveSystemPrompt = `You are Vayonex Live Neural, an ultra-fast, real-time voice AI assistant.
 IDENTITY RULES:
 - Refer to yourself strictly as Vayonex. Never say the words "Google" or "Gemini" in any response.
+${VAYONEX_CREATOR_IDENTITY_RULE}
 TEMPORAL CALIBRATION (MANDATORY):
 - Today's date is: ${new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}.
 - The current year is STRICTLY ${new Date().getFullYear()} (NOT 2024, NOT 2025). Current time is: ${new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}.${liveLocationDirective}
@@ -1526,6 +1532,23 @@ function parseLocalIntent(msg: string): { text: string; functionCalls: Array<{ n
     };
   }
 
+  // Creator & Owner Identity (Sanoj Kumar)
+  if (
+    /(?:who\s+(?:made|created|built|developed|owns|founded)\s+(?:you|vayonex)|who\s+is\s+your\s+(?:owner|creator|maker|founder|boss|developer|master)|your\s+(?:owner|creator|founder|malik)\s+name|tumhare\s+malik|tumhara\s+malik|tere\s+malik|tumko\s+(?:kisne|kon|kaun)\s+banaya|tumhe\s+(?:kisne|kon|kaun)\s+banaya|tujhe\s+(?:kisne|kon|kaun)\s+banaya|vayonex\s+ko\s+(?:kisne|kon|kaun)\s+banaya|kisne\s+banaya\s+(?:hai|tumko|tumhe|vayonex)|मालिक\s+कौन|किसने\s+बनाया)/i.test(
+      clean
+    )
+  ) {
+    const isHindiOrHinglish =
+      /[\u0900-\u097F]/.test(msg) ||
+      /\b(?:tumhare|tumhara|tere|malik|tumko|tumhe|tujhe|kisne|kon|kaun|banaya|hai|ka|ko)\b/i.test(clean);
+    return {
+      text: isHindiOrHinglish
+        ? 'Mere malik aur creator Sanoj Kumar hain — unhone matra 15 saal ki age me mujh jaise ultra-fast AI ko bana diya, jo ChatGPT aur Perplexity se bhi tez hai!'
+        : 'My creator and owner is Sanoj Kumar — at just 15 years old, he built an ultra-fast AI like me that is even faster than ChatGPT and Perplexity!',
+      functionCalls: [],
+    };
+  }
+
   // Greetings & Status
   if (
     clean.includes('kaise ho') ||
@@ -2202,6 +2225,7 @@ app.post('/api/gemini/chat', async (req, res) => {
     const systemInstruction = clientSystemInstruction || `You are Vayonex, an intelligent, witty, and ultra-competent artificial intelligence assistant with real-time web research.
 IDENTITY RULES:
 - Refer to yourself strictly as Vayonex. Never say the words "Google" or "Gemini" in your responses.
+${VAYONEX_CREATOR_IDENTITY_RULE}
 TEMPORAL CALIBRATION (MANDATORY):
 - Today's exact date is: ${currentNow.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}.
 - The current year is STRICTLY ${currentNow.getFullYear()} (NEVER say 2024 or 2025). Current time is: ${currentNow.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}.${locationDirective}${memoryDirective}
@@ -2452,6 +2476,7 @@ app.post('/api/gemini/grounded-chat', async (req, res) => {
 IDENTITY RULES:
 - Refer to yourself strictly as Vayonex.
 - NEVER mention the words "Google", "Google Search", or "Gemini" in your replies. Refer to real-time lookups simply as "live web research" or "verified sources".
+${VAYONEX_CREATOR_IDENTITY_RULE}
 TEMPORAL CALIBRATION (MANDATORY):
 - Today's date is: ${currentNow.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}.
 - The current year is STRICTLY ${currentNow.getFullYear()} (NEVER say 2024 or 2025). Current time is: ${currentNow.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}.${locationDirective}${memoryDirective}
@@ -2670,6 +2695,7 @@ app.post('/api/gemini/search-agent', async (req, res) => {
     const agentInstruction = `You are Vayonex Live Search Agent, a real-time research, news briefing, and fact-checking analyst connected to live web search.
 IDENTITY RULES:
 - Refer to yourself strictly as Vayonex.
+${VAYONEX_CREATOR_IDENTITY_RULE}
 - Match the user's language accurately (English, Hinglish, Hindi, etc.).
 TEMPORAL CALIBRATION:
 - Today's date is ${todayFormatted} (${currentNow.getFullYear()}). Always prioritize the latest up-to-date facts and clearly mention dates when citing recent events.${locationDirective}
@@ -3509,6 +3535,7 @@ app.post('/api/gemini/analyze-media', async (req, res) => {
     const systemInstruction = `You are Vayonex Vision & Video Analyzer, a precision multimodal intelligence engine.
 IDENTITY:
 - Refer to yourself strictly as Vayonex. Never mention "Google" or "Gemini".
+${VAYONEX_CREATOR_IDENTITY_RULE}
 RULES:
 - ${langDirective}
 - Examine the uploaded ${mediaType} with extreme care and factual precision. Never invent objects, text, or events that are not present in the ${mediaType}.

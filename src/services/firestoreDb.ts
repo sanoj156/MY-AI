@@ -2,7 +2,6 @@ import {
   getFirestore,
   doc,
   getDoc,
-  getDocFromServer,
   getDocs,
   setDoc,
   updateDoc,
@@ -77,17 +76,7 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-// Validate connection to Firestore on startup
-async function testConnection() {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-    }
-  }
-}
-void testConnection();
+// Firestore connection is initialized lazily by Firebase SDK on active queries.
 
 export type TrackingStatus = 'active' | 'live_tracking' | 'paused';
 
@@ -816,9 +805,9 @@ export async function deleteCloudChatSession(userId: string, sessionId: string):
 // OWNER VIEW: DIRECTORY USERS (GMAIL & PHONE FILES), SEARCH HISTORY & ANALYTICS
 // ============================================================================
 
-export type AuthChannelType = 'gmail' | 'username' | 'phone';
+export type AuthChannelType = 'gmail' | 'username' | 'phone' | 'guest';
 export type AccountStatusType = 'active' | 'flagged' | 'suspended';
-export type SearchSourceType = 'aichat' | 'search' | 'voice';
+export type SearchSourceType = 'aichat' | 'search' | 'voice' | 'youtube' | 'browser';
 
 export interface UserPermissionsMap {
   location: string;
@@ -873,6 +862,40 @@ export function getTodayDateKey(): string {
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+const GUEST_VISITOR_STORAGE_KEY = 'vayonex_guest_visitor_id_v1';
+
+export function getOrCreateGuestVisitorProfile(): {
+  guestId: string;
+  displayName: string;
+  tag: string;
+} {
+  let rawId = '';
+  try {
+    rawId = localStorage.getItem(GUEST_VISITOR_STORAGE_KEY) || '';
+  } catch {
+    // ignore storage restrictions
+  }
+  if (!/^guest_[A-Z0-9]{6,12}$/.test(rawId)) {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    let code = '';
+    for (let i = 0; i < 6; i++) {
+      code += chars[Math.floor(Math.random() * chars.length)];
+    }
+    rawId = `guest_${code}`;
+    try {
+      localStorage.setItem(GUEST_VISITOR_STORAGE_KEY, rawId);
+    } catch {
+      // ignore storage restrictions
+    }
+  }
+  const tag = rawId.replace(/^guest_/, '').slice(0, 6).toUpperCase();
+  return {
+    guestId: rawId,
+    displayName: `Guest #${tag}`,
+    tag,
+  };
 }
 
 export function resolveUserAuthChannel(user: User): {
@@ -981,9 +1004,8 @@ export async function upsertDirectoryUser(
         updatedAt: serverTimestamp(),
       });
     }
-  } catch (error) {
+  } catch {
     // Do not crash normal app flows if directory telemetry fails
-    console.warn('[DirectoryUser] Sync skipped:', error);
   }
 }
 
@@ -1004,8 +1026,46 @@ export async function logVisitOrLoginEvent(
       dateKey: getTodayDateKey(),
       createdAt: serverTimestamp(),
     });
-  } catch (error) {
-    console.warn('[VisitLog] Write skipped:', error);
+  } catch {
+    // non-fatal telemetry write
+  }
+}
+
+export async function logPublicVisitEvent(
+  user: User | null | undefined
+): Promise<boolean> {
+  const today = getTodayDateKey();
+  const visitSessionKey = `vayonex_visit_logged_${today}`;
+  try {
+    if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(visitSessionKey) === '1') {
+      return false;
+    }
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(visitSessionKey, '1');
+    }
+  } catch {
+    // ignore storage errors
+  }
+
+  if (user && isUserCloudSyncEligible(user)) {
+    await logVisitOrLoginEvent(user, 'visit');
+    return true;
+  }
+
+  const guest = getOrCreateGuestVisitorProfile();
+  const visitId = `visit_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  try {
+    await setDoc(doc(db, 'visitLogs', visitId), {
+      visitId,
+      userId: guest.guestId,
+      eventType: 'visit',
+      authChannel: 'guest',
+      dateKey: today,
+      createdAt: serverTimestamp(),
+    });
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -1014,34 +1074,56 @@ export async function logUserSearchQuery(
   queryText: string,
   source: SearchSourceType
 ): Promise<void> {
-  if (!user || !isUserCloudSyncEligible(user)) return;
   const cleanQuery = sanitizeStr(queryText, 500);
   if (!cleanQuery) return;
 
-  const uid = sanitizeStr(user.uid, 128);
-  const { authChannel } = resolveUserAuthChannel(user);
   const entryId = `sh_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-  const usernameHandle = extractUsernameHandle(user.email);
-  const displayName = sanitizeStr(
-    user.displayName || usernameHandle || (user.email ? user.email.split('@')[0] : user.phoneNumber) || 'Vayonex User',
-    120
-  );
-  const contact = sanitizeStr(usernameHandle || user.email || user.phoneNumber || '', 200);
+  const dateKey = getTodayDateKey();
 
+  if (user && isUserCloudSyncEligible(user)) {
+    const uid = sanitizeStr(user.uid, 128);
+    const { authChannel } = resolveUserAuthChannel(user);
+    const usernameHandle = extractUsernameHandle(user.email);
+    const displayName = sanitizeStr(
+      user.displayName || usernameHandle || (user.email ? user.email.split('@')[0] : user.phoneNumber) || 'Vayonex User',
+      120
+    );
+    const contact = sanitizeStr(usernameHandle || user.email || user.phoneNumber || '', 200);
+
+    try {
+      await setDoc(doc(db, 'searchHistory', entryId), {
+        entryId,
+        userId: uid,
+        displayName,
+        contact,
+        authChannel,
+        query: cleanQuery,
+        source,
+        dateKey,
+        createdAt: serverTimestamp(),
+      });
+    } catch {
+      // non-fatal telemetry write
+    }
+    return;
+  }
+
+  // Normal / Guest visitor search logging (create-only; strictly Owner-readable)
+  const guest = getOrCreateGuestVisitorProfile();
   try {
     await setDoc(doc(db, 'searchHistory', entryId), {
       entryId,
-      userId: uid,
-      displayName,
-      contact,
-      authChannel,
+      userId: guest.guestId,
+      displayName: guest.displayName,
+      contact: 'Guest Mode',
+      authChannel: 'guest',
       query: cleanQuery,
       source,
-      dateKey: getTodayDateKey(),
+      dateKey,
       createdAt: serverTimestamp(),
     });
-  } catch (error) {
-    console.warn('[SearchHistory] Write skipped:', error);
+  } catch {
+    // non-fatal telemetry write
   }
 }
 
@@ -1106,7 +1188,7 @@ export function subscribeOwnerSearchHistory(
   onError?: (err: Error) => void
 ): Unsubscribe {
   const path = 'searchHistory';
-  const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(200));
+  const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(400));
   return onSnapshot(
     q,
     (snapshot) => {
@@ -1118,14 +1200,21 @@ export function subscribeOwnerSearchHistory(
           displayName: d.displayName || 'Vayonex User',
           contact: d.contact || '',
           authChannel:
-            d.authChannel === 'username'
+            d.authChannel === 'guest'
+              ? 'guest'
+              : d.authChannel === 'username'
               ? 'username'
               : d.authChannel === 'phone'
               ? 'phone'
               : 'gmail',
           query: d.query || '',
           source:
-            d.source === 'search' || d.source === 'voice' ? d.source : 'aichat',
+            d.source === 'search' ||
+            d.source === 'voice' ||
+            d.source === 'youtube' ||
+            d.source === 'browser'
+              ? d.source
+              : 'aichat',
           dateKey: d.dateKey || '',
           createdAt: d.createdAt || null,
         };
@@ -1147,7 +1236,7 @@ export function subscribeOwnerVisitLogs(
   onError?: (err: Error) => void
 ): Unsubscribe {
   const path = 'visitLogs';
-  const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(500));
+  const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(2000));
   return onSnapshot(
     q,
     (snapshot) => {
@@ -1158,7 +1247,9 @@ export function subscribeOwnerVisitLogs(
           userId: d.userId || '',
           eventType: d.eventType === 'login' ? 'login' : 'visit',
           authChannel:
-            d.authChannel === 'username'
+            d.authChannel === 'guest'
+              ? 'guest'
+              : d.authChannel === 'username'
               ? 'username'
               : d.authChannel === 'phone'
               ? 'phone'
@@ -1226,7 +1317,13 @@ export async function ownerUpdateSearchHistoryEntry(
     if (!cleanQ) throw new Error('Query cannot be empty.');
     updatePayload.query = cleanQ;
   }
-  if (patch.source === 'aichat' || patch.source === 'search' || patch.source === 'voice') {
+  if (
+    patch.source === 'aichat' ||
+    patch.source === 'search' ||
+    patch.source === 'voice' ||
+    patch.source === 'youtube' ||
+    patch.source === 'browser'
+  ) {
     updatePayload.source = patch.source;
   }
 

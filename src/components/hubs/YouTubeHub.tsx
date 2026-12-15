@@ -25,7 +25,8 @@ import {
   YouTubeTrack,
   YouTubePlaylist,
 } from '../../services/youtubeService';
-import { getAccessToken, googleSignIn } from '../../services/firebaseAuth';
+import { auth, getAccessToken, googleSignIn } from '../../services/firebaseAuth';
+import { logUserSearchQuery } from '../../services/firestoreDb';
 
 interface YouTubeHubProps {
   initialQuery?: string;
@@ -170,6 +171,7 @@ export const YouTubeHub: React.FC<YouTubeHubProps> = ({
   const executeSongSearch = async (queryToSearch: string) => {
     const trimmed = queryToSearch.trim();
     if (!trimmed) return;
+    void logUserSearchQuery(auth.currentUser, trimmed, 'youtube');
 
     setIsLoadingSearch(true);
     try {

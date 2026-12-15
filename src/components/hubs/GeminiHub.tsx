@@ -24,6 +24,8 @@ import {
 } from 'lucide-react';
 import { audioFx } from '../../services/audioFx';
 import { useUserLocation } from '../../services/locationService';
+import { auth } from '../../services/firebaseAuth';
+import { logUserSearchQuery } from '../../services/firestoreDb';
 import { LiveVoiceModal } from '../LiveVoiceModal';
 import { GroundingMode, GeminiModelTier, GroundingSource } from '../../types';
 
@@ -120,6 +122,7 @@ export const GeminiHub: React.FC<GeminiHubProps> = ({
     const userMsgText = inputText.trim();
     setInputText('');
     audioFx.playClick();
+    void logUserSearchQuery(auth.currentUser, userMsgText, 'aichat');
 
     const userMessage: ChatMessage = {
       id: 'usr_' + Date.now(),
