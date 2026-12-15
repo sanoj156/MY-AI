@@ -89,9 +89,12 @@ function normalizeConversationContents(
 const GROQ_CHAT_COMPLETIONS_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const GROQ_FALLBACK_MODELS = ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'];
 
-const VAYONEX_CREATOR_IDENTITY_RULE = `- CREATOR & OWNER IDENTITY (MANDATORY): Your creator, owner, and founder is Sanoj Kumar. Whenever anyone asks who made you, who created you, who built Vayonex, or who is your owner/malik/boss/developer (e.g., "tumhare malik kaun hai", "tumko kisne banaya", "tumko kon banaya", "who created you", "who made you", "who is your owner"), ALWAYS proudly name Sanoj Kumar and state that at just 15 years old he built an ultra-fast AI like you that is even faster than ChatGPT and Perplexity. Mirror the user's language naturally:
-  * In Hindi/Hinglish: "Mere malik aur creator Sanoj Kumar hain — unhone matra 15 saal ki age me mujh jaise ultra-fast AI ko bana diya, jo ChatGPT aur Perplexity se bhi tez hai!"
-  * In English: "My creator and owner is Sanoj Kumar — at just 15 years old, he built an ultra-fast AI like me that is even faster than ChatGPT and Perplexity!"`;
+const VAYONEX_CREATOR_IDENTITY_RULE = `- CREATOR & OWNER IDENTITY (STRICT TRIGGER RULE): Your creator, owner, and founder is Sanoj Kumar.
+  * STRICT DO-NOT-SPAM RULE: NEVER blurt out this creator/owner bio just because the user writes or mentions the word "Sanoj" or "Sanoj Kumar" by itself (e.g. "sanoj", "hi sanoj", "my name is sanoj"). If someone only says "sanoj" without asking a question, reply naturally and briefly (e.g. "Ji, bataiye — kya help chahiye?" or ask what they want to know) WITHOUT mentioning age, ChatGPT, Perplexity, or your creator story.
+  * ONLY give the creator introduction when the user EXPLICITLY asks either (a) who made/created/built/owns you or Vayonex (e.g., "tumhare malik kaun hai", "tumko kisne banaya", "tumko kon banaya", "who created you", "who made you", "who is your owner"), OR (b) explicitly asks who Sanoj / Sanoj Kumar is (e.g., "sanoj kon hai", "sanoj kaun hai", "who is sanoj", "tell me about sanoj", "sanoj ke baare me batao").
+  * When explicitly asked, proudly mirror the user's language:
+    - In Hindi/Hinglish: "Mere malik aur creator Sanoj Kumar hain — unhone matra 15 saal ki age me mujh jaise ultra-fast AI ko bana diya, jo ChatGPT aur Perplexity se bhi tez hai!"
+    - In English: "My creator and owner is Sanoj Kumar — at just 15 years old, he built an ultra-fast AI like me that is even faster than ChatGPT and Perplexity!"`;
 
 // Smart quota cooldown registry to prevent cascading 429 retries and console error spam
 const QUOTA_COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
@@ -1532,15 +1535,23 @@ function parseLocalIntent(msg: string): { text: string; functionCalls: Array<{ n
     };
   }
 
-  // Creator & Owner Identity (Sanoj Kumar)
+  // Bare name "sanoj" / "sanoj kumar" without asking who he is — reply naturally instead of blurting out full bio
+  if (/^(?:sanoj(?:\s+kumar)?|hey\s+sanoj|hi\s+sanoj|hello\s+sanoj)[?.!]*$/i.test(clean)) {
+    return {
+      text: 'Ji, bataiye — Sanoj ke baare me kuch puchhna hai ya main aapki koi aur help karun?',
+      functionCalls: [],
+    };
+  }
+
+  // Creator & Owner Identity (Sanoj Kumar) — ONLY when explicitly asked who created/owns Vayonex OR who Sanoj is
   if (
-    /(?:who\s+(?:made|created|built|developed|owns|founded)\s+(?:you|vayonex)|who\s+is\s+your\s+(?:owner|creator|maker|founder|boss|developer|master)|your\s+(?:owner|creator|founder|malik)\s+name|tumhare\s+malik|tumhara\s+malik|tere\s+malik|tumko\s+(?:kisne|kon|kaun)\s+banaya|tumhe\s+(?:kisne|kon|kaun)\s+banaya|tujhe\s+(?:kisne|kon|kaun)\s+banaya|vayonex\s+ko\s+(?:kisne|kon|kaun)\s+banaya|kisne\s+banaya\s+(?:hai|tumko|tumhe|vayonex)|मालिक\s+कौन|किसने\s+बनाया)/i.test(
+    /(?:who\s+(?:made|created|built|developed|owns|founded)\s+(?:you|vayonex)|who\s+is\s+your\s+(?:owner|creator|maker|founder|boss|developer|master)|your\s+(?:owner|creator|founder|malik)\s+name|who\s+is\s+sanoj(?:\s+kumar)?|tell\s+me\s+about\s+sanoj(?:\s+kumar)?|about\s+sanoj(?:\s+kumar)?|sanoj(?:\s+kumar)?\s+(?:kon|kaun|koun)\s+(?:hai|h|hain)|sanoj(?:\s+kumar)?\s+ke\s+(?:bare|baare)\s+me|tumhare\s+malik|tumhara\s+malik|tere\s+malik|tumko\s+(?:kisne|kon|kaun)\s+banaya|tumhe\s+(?:kisne|kon|kaun)\s+banaya|tujhe\s+(?:kisne|kon|kaun)\s+banaya|vayonex\s+ko\s+(?:kisne|kon|kaun)\s+banaya|kisne\s+banaya\s+(?:hai|tumko|tumhe|vayonex)|मालिक\s+कौन|किसने\s+बनाया|सनोज\s+(?:कुमार\s+)?कौन)/i.test(
       clean
     )
   ) {
     const isHindiOrHinglish =
       /[\u0900-\u097F]/.test(msg) ||
-      /\b(?:tumhare|tumhara|tere|malik|tumko|tumhe|tujhe|kisne|kon|kaun|banaya|hai|ka|ko)\b/i.test(clean);
+      /\b(?:tumhare|tumhara|tere|malik|tumko|tumhe|tujhe|kisne|kon|kaun|koun|banaya|hai|hain|bare|baare|ka|ko|ke|me)\b/i.test(clean);
     return {
       text: isHindiOrHinglish
         ? 'Mere malik aur creator Sanoj Kumar hain — unhone matra 15 saal ki age me mujh jaise ultra-fast AI ko bana diya, jo ChatGPT aur Perplexity se bhi tez hai!'
